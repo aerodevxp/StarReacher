@@ -2,6 +2,7 @@ package com.starreacher.app.data
 
 import com.starreacher.app.ai.AgentHost
 import com.starreacher.app.ai.CoachAdvisor
+import com.starreacher.app.ai.ProgramPlanner
 import com.starreacher.app.ai.AiClient
 import com.starreacher.app.ai.OpenAiClient
 import com.starreacher.app.ai.WorkoutAgent
@@ -39,6 +40,9 @@ class AppRepository(val store: WorkoutStore) : AgentHost {
     private val _lastFinished = MutableStateFlow<HistoryEntry?>(null)
     val lastFinished: StateFlow<HistoryEntry?> = _lastFinished.asStateFlow()
 
+    private val _photos = MutableStateFlow<List<ProgressPhoto>>(emptyList())
+    val photos: StateFlow<List<ProgressPhoto>> = _photos.asStateFlow()
+
     private var selectedProgramId: String? = null
     private var lastFinishedSnapshot: WorkoutSession? = null
 
@@ -47,6 +51,7 @@ class AppRepository(val store: WorkoutStore) : AgentHost {
         _settings.value = store.settings()
         _syncState.value = store.syncState()
         refreshHistory()
+        refreshPhotos()
         val saved = store.activeSession()
         if (saved != null && !saved.isFinished) {
             _session.value = saved.tick(System.currentTimeMillis())
@@ -55,6 +60,31 @@ class AppRepository(val store: WorkoutStore) : AgentHost {
 
     suspend fun refreshHistory() {
         _history.value = store.history()
+    }
+
+    suspend fun refreshPhotos() {
+        _photos.value = store.photos()
+    }
+
+    suspend fun savePhoto(photo: ProgressPhoto, jpeg: ByteArray) {
+        store.savePhoto(photo, jpeg)
+        refreshPhotos()
+    }
+
+    suspend fun deletePhoto(id: String) {
+        store.deletePhoto(id)
+        refreshPhotos()
+    }
+
+    suspend fun updatePhotoMetadata(photo: ProgressPhoto) {
+        store.savePhotoMetadata(photo)
+        refreshPhotos()
+    }
+
+    fun photoFile(photo: ProgressPhoto) = store.photoFile(photo)
+
+    suspend fun saveProfile(profile: CoachProfile) {
+        saveSettings(_settings.value.copy(profile = profile.copy(updatedAt = System.currentTimeMillis())))
     }
 
     /** In-memory update without touching disk; used for in-progress text edits. */
@@ -180,6 +210,7 @@ class AppRepository(val store: WorkoutStore) : AgentHost {
         _syncState.value = store.syncState()
         refreshPrograms()
         refreshHistory()
+        refreshPhotos()
         _settings.value = store.settings()
         return result
     }
@@ -193,6 +224,15 @@ class AppRepository(val store: WorkoutStore) : AgentHost {
             model = settings.aiModel,
         )
         return WorkoutAgent(client, this)
+    }
+
+    fun newPlanner(settings: AppSettings): ProgramPlanner {
+        val client: AiClient = OpenAiClient(
+            baseUrl = settings.aiBaseUrl,
+            apiKey = settings.aiApiKey,
+            model = settings.aiModel,
+        )
+        return ProgramPlanner(client)
     }
 
     fun newAdvisor(settings: AppSettings): CoachAdvisor {

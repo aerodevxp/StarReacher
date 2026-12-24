@@ -14,6 +14,7 @@ import java.io.File
 class WorkoutStore(val rootDir: File) {
     val workoutsDir: File = File(rootDir, "workouts")
     val historyDir: File = File(rootDir, "history")
+    val photosDir: File = File(rootDir, "photos")
     val settingsFile: File = File(rootDir, "settings.json")
     private val syncStateFile: File = File(rootDir, "sync_state.json")
     private val activeSessionFile: File = File(rootDir, "active_session.json")
@@ -24,6 +25,7 @@ class WorkoutStore(val rootDir: File) {
     init {
         workoutsDir.mkdirs()
         historyDir.mkdirs()
+        photosDir.mkdirs()
     }
 
     suspend fun programs(): List<WorkoutProgram> = withContext(Dispatchers.IO) {
@@ -139,6 +141,46 @@ class WorkoutStore(val rootDir: File) {
             Unit
         }
     }
+
+    // ---- progress photos ---------------------------------------------------------------
+
+    /** Photo metadata, newest first. */
+    suspend fun photos(): List<ProgressPhoto> = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            (photosDir.listFiles { f -> f.isFile && f.name.endsWith(".json") } ?: emptyArray())
+                .mapNotNull { file ->
+                    if (!file.exists()) null
+                    else runCatching {
+                        AppJson.decodeFromString(ProgressPhoto.serializer(), file.readText())
+                    }.getOrNull()
+                }
+                .sortedByDescending { it.createdAt }
+        }
+    }
+
+    suspend fun savePhoto(photo: ProgressPhoto, jpeg: ByteArray) {
+        writeBytesAtomic(File(photosDir, photo.imageFileName), jpeg)
+        savePhotoMetadata(photo)
+    }
+
+    suspend fun savePhotoMetadata(photo: ProgressPhoto) = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            writeAtomically(
+                File(photosDir, photo.metaFileName),
+                AppJson.encodeToString(ProgressPhoto.serializer(), photo),
+            )
+        }
+    }
+
+    suspend fun deletePhoto(id: String) = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            File(photosDir, "$id.jpg").delete()
+            File(photosDir, "$id.json").delete()
+            Unit
+        }
+    }
+
+    fun photoFile(photo: ProgressPhoto): File = File(photosDir, photo.imageFileName)
 
     suspend fun writeBytesAtomic(target: File, bytes: ByteArray) = withContext(Dispatchers.IO) {
         mutex.withLock {

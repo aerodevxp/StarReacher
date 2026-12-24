@@ -1,6 +1,7 @@
 package com.starreacher.app.ui
 
 import android.app.Application
+import android.net.Uri
 import android.os.VibrationEffect
 import android.os.Vibrator
 import androidx.lifecycle.AndroidViewModel
@@ -8,9 +9,13 @@ import androidx.lifecycle.viewModelScope
 import com.starreacher.app.StarReacherApplication
 import com.starreacher.app.ai.AiMessage
 import com.starreacher.app.ai.CoachCadence
+import com.starreacher.app.ai.PlanRequest
+import com.starreacher.app.ai.PlannerPhoto
 import com.starreacher.app.data.AppRepository
 import com.starreacher.app.data.AppSettings
 import com.starreacher.app.data.HistoryEntry
+import com.starreacher.app.data.PhotoProcessing
+import com.starreacher.app.data.ProgressPhoto
 import com.starreacher.app.data.SessionPhase
 import com.starreacher.app.data.SetEntry
 import com.starreacher.app.data.SyncState
@@ -20,7 +25,9 @@ import com.starreacher.app.data.WorkoutSession
 import com.starreacher.app.data.createSession
 import com.starreacher.app.data.newId
 import com.starreacher.app.sync.SyncResult
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -31,6 +38,7 @@ sealed interface Screen {
     data class Detail(val id: String) : Screen
     data object Workout : Screen
     data object History : Screen
+    data object Photos : Screen
     data object Settings : Screen
     data object Chat : Screen
 }
@@ -38,6 +46,8 @@ sealed interface Screen {
 data class ChatItem(val role: String, val text: String)
 
 data class CoachError(val entryId: String, val message: String)
+
+data class PlanOutcome(val programId: String, val programName: String, val summary: String)
 
 class StarReacherViewModel(app: Application) : AndroidViewModel(app) {
     private val repo: AppRepository = (app as StarReacherApplication).repository
@@ -75,6 +85,13 @@ class StarReacherViewModel(app: Application) : AndroidViewModel(app) {
     val session: StateFlow<WorkoutSession?> = repo.session
     val history: StateFlow<List<HistoryEntry>> = repo.history
     val lastFinished: StateFlow<HistoryEntry?> = repo.lastFinished
+    val photos: StateFlow<List<ProgressPhoto>> = repo.photos
+
+    private val _planBusy = MutableStateFlow(false)
+    val planBusy: StateFlow<Boolean> = _planBusy.asStateFlow()
+
+    private val _lastPlan = MutableStateFlow<PlanOutcome?>(null)
+    val lastPlan: StateFlow<PlanOutcome?> = _lastPlan.asStateFlow()
 
     private val _clock = MutableStateFlow(System.currentTimeMillis())
     val clock: StateFlow<Long> = _clock.asStateFlow()
@@ -403,7 +420,7 @@ class StarReacherViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             try {
                 val advisor = repo.newAdvisor(s)
-                val text = advisor.advise(entry, repo.recentBefore(entry), repo.programFor(entry))
+                val text = advisor.advise(entry, repo.recentBefore(entry), repo.programFor(entry), s.profile)
                 repo.saveAdvice(entry.id, text)
                 _message.value = "Coach note saved"
             } catch (e: Exception) {
@@ -545,5 +562,115 @@ class StarReacherViewModel(app: Application) : AndroidViewModel(app) {
             repo.deleteHistory(id)
             _message.value = "Deleted"
         }
+    }
+
+    // ---- progress photos + AI iterations -------------------------------------------------
+
+    fun openPhotos() {
+        _screen.value = Screen.Photos
+    }
+
+    fun closePhotos() {
+        _screen.value = Screen.Programs
+    }
+
+    fun photoFile(photo: ProgressPhoto) = repo.photoFile(photo)
+
+    fun addPhoto(uri: Uri) {
+        viewModelScope.launch {
+            _busy.value = "Saving photo…"
+            try {
+                val jpeg = withContext(Dispatchers.IO) {
+                    PhotoProcessing.loadJpeg(getApplication(), uri)
+                }
+                if (jpeg == null) {
+                    _message.value = "Couldn't read that image"
+                } else {
+                    val defaultWeight = repo.settings.value.profile.bodyWeight.trim()
+                    repo.savePhoto(ProgressPhoto(weight = defaultWeight), jpeg)
+                    _message.value = "Progress photo saved"
+                }
+            } catch (e: Exception) {
+                _message.value = "Photo failed: ${e.message ?: e.javaClass.simpleName}"
+            } finally {
+                _busy.value = null
+            }
+        }
+    }
+
+    fun updatePhoto(photo: ProgressPhoto) {
+        viewModelScope.launch {
+            repo.updatePhotoMetadata(photo)
+            _message.value = "Photo updated"
+        }
+    }
+
+    fun deletePhoto(id: String) {
+        viewModelScope.launch {
+            repo.deletePhoto(id)
+            _message.value = "Photo deleted"
+        }
+    }
+
+    /**
+     * Asks the coach to design the next iteration of [programId] from logged workouts, profile
+     * goals and (optionally) the most recent progress photos, then saves and opens it.
+     */
+    fun planIteration(programId: String, userNote: String, includePhotos: Boolean) {
+        if (_planBusy.value) return
+        val s = repo.settings.value
+        if (!s.isAiConfigured()) {
+            _message.value = "Configure the AI coach in Settings first"
+            return
+        }
+        _planBusy.value = true
+        viewModelScope.launch {
+            _busy.value = "Designing next iteration…"
+            _lastPlan.value = null
+            try {
+                val base = repo.store.program(programId)
+                if (base == null) {
+                    _message.value = "Program not found"
+                    return@launch
+                }
+                val plannerPhotos = if (includePhotos) {
+                    repo.photos.value.take(4).sortedBy { it.createdAt }.mapNotNull { photo ->
+                        val url = withContext(Dispatchers.IO) {
+                            PhotoProcessing.dataUrlFromFile(repo.photoFile(photo))
+                        }
+                        url?.let { PlannerPhoto(photo, it) }
+                    }
+                } else {
+                    emptyList()
+                }
+                val planner = repo.newPlanner(s)
+                val result = planner.plan(
+                    PlanRequest(
+                        base = base,
+                        history = repo.history.value,
+                        profile = s.profile,
+                        photos = plannerPhotos,
+                        userNote = userNote,
+                    )
+                )
+                val saved = repo.saveProgram(result.program)
+                _lastPlan.value = PlanOutcome(
+                    programId = saved.id,
+                    programName = saved.name,
+                    summary = result.summary.ifBlank { "New iteration created." },
+                )
+                _busy.value = null
+                openProgram(saved.id)
+            } catch (e: Exception) {
+                _message.value = "Iteration failed: ${e.message ?: e.javaClass.simpleName}"
+            } finally {
+                _planBusy.value = false
+                _busy.value = null
+            }
+        }
+    }
+
+    fun clearLastPlan() {
+        _lastPlan.value = null
     }
 }

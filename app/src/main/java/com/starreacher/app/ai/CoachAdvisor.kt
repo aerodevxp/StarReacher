@@ -1,5 +1,6 @@
 package com.starreacher.app.ai
 
+import com.starreacher.app.data.CoachProfile
 import com.starreacher.app.data.HistoryCalc
 import com.starreacher.app.data.HistoryEntry
 import com.starreacher.app.data.WorkoutProgram
@@ -32,10 +33,11 @@ class CoachAdvisor(private val client: AiClient) {
         last: HistoryEntry,
         recent: List<HistoryEntry> = emptyList(),
         program: WorkoutProgram? = null,
+        profile: CoachProfile = CoachProfile(),
     ): String {
         val messages = listOf(
             AiMessage(role = "system", content = SYSTEM_PROMPT),
-            AiMessage(role = "user", content = buildPrompt(last, recent, program)),
+            AiMessage(role = "user", content = buildPrompt(last, recent, program, profile)),
         )
         val reply = client.chat(messages, emptyList())
         return reply.content?.trim().orEmpty().ifBlank {
@@ -44,7 +46,12 @@ class CoachAdvisor(private val client: AiClient) {
     }
 
     /** Visible for tests so the prompt can be asserted on. */
-    fun buildPrompt(last: HistoryEntry, recent: List<HistoryEntry>, program: WorkoutProgram?): String {
+    fun buildPrompt(
+        last: HistoryEntry,
+        recent: List<HistoryEntry>,
+        program: WorkoutProgram?,
+        profile: CoachProfile = CoachProfile(),
+    ): String {
         val sb = StringBuilder()
         val heading = last.dayTitle.ifBlank { "Workout" } +
             (if (last.programName.isNotBlank()) " (${last.programName})" else "")
@@ -104,6 +111,11 @@ class CoachAdvisor(private val client: AiClient) {
                 }
                 sb.appendLine("- ${bits.joinToString(" · ")}")
             }
+        }
+
+        if (!profile.isEmpty) {
+            sb.appendLine()
+            sb.appendLine("User profile and goals: ${profile.summary()}")
         }
 
         sb.appendLine()

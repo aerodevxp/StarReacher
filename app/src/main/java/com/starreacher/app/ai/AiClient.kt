@@ -26,15 +26,7 @@ class OpenAiClient(
     private val url: String = baseUrl.trim().trimEnd('/') + "/chat/completions"
 
     override suspend fun chat(messages: List<AiMessage>, tools: List<AiTool>): AiMessage = withContext(Dispatchers.IO) {
-        val payload = AiJson.encodeToString(
-            AiChatRequest.serializer(),
-            AiChatRequest(
-                model = model,
-                messages = messages,
-                tools = tools.ifEmpty { null },
-                temperature = 0.4,
-            ),
-        )
+        val payload = buildChatRequestJson(model, messages, tools.ifEmpty { null }, 0.4)
         val request = Request.Builder()
             .url(url)
             .header("Authorization", "Bearer $apiKey")

@@ -23,6 +23,7 @@ data class AppSettings(
     val autoAdvanceRest: Boolean = true,
     val coachAdviceEnabled: Boolean = true,
     val coachAdviceEverySessions: Int = 2,
+    val profile: CoachProfile = CoachProfile(),
 ) {
     val isSmb: Boolean get() = protocol.equals("SMB", ignoreCase = true)
 

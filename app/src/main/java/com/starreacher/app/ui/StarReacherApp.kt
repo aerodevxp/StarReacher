@@ -27,6 +27,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Face
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Send
@@ -101,6 +102,7 @@ fun StarReacherApp(vm: StarReacherViewModel) {
             is Screen.Detail -> DetailScreen(vm, s.id, snackbar)
             Screen.Workout -> WorkoutScreen(vm, snackbar)
             Screen.History -> HistoryScreen(vm, snackbar)
+            Screen.Photos -> PhotosScreen(vm, snackbar)
             Screen.Settings -> SettingsScreen(vm, snackbar)
             Screen.Chat -> ChatScreen(vm, snackbar)
         }
@@ -137,6 +139,9 @@ private fun ProgramsScreen(vm: StarReacherViewModel, snackbar: SnackbarHostState
             TopAppBar(
                 title = { Text("Star Reacher") },
                 actions = {
+                    IconButton(onClick = { vm.openPhotos() }) {
+                        Icon(Icons.Default.Face, contentDescription = "Progress photos")
+                    }
                     IconButton(onClick = { vm.openHistory() }) {
                         Icon(Icons.Default.DateRange, contentDescription = "History")
                     }
@@ -295,8 +300,12 @@ private fun NewProgramDialog(onDismiss: () -> Unit, onCreate: (String, String) -
 @Composable
 private fun DetailScreen(vm: StarReacherViewModel, id: String, snackbar: SnackbarHostState) {
     val program by vm.openProgram.collectAsState()
+    val photos by vm.photos.collectAsState()
+    val planBusy by vm.planBusy.collectAsState()
+    val lastPlan by vm.lastPlan.collectAsState()
     var menuOpen by remember { mutableStateOf(false) }
     var renameOpen by remember { mutableStateOf(false) }
+    var iterationOpen by remember { mutableStateOf(false) }
     var addExerciseFor by remember { mutableStateOf<String?>(null) }
     var editSet by remember { mutableStateOf<Pair<String, SetEntry>?>(null) }
 
@@ -323,6 +332,11 @@ private fun DetailScreen(vm: StarReacherViewModel, id: String, snackbar: Snackba
                             Icon(Icons.Default.MoreVert, contentDescription = "More")
                         }
                         DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                            DropdownMenuItem(
+                                text = { Text("New AI iteration") },
+                                leadingIcon = { Icon(Icons.Default.Refresh, null) },
+                                onClick = { menuOpen = false; iterationOpen = true },
+                            )
                             DropdownMenuItem(
                                 text = { Text("Rename") },
                                 leadingIcon = { Icon(Icons.Default.Edit, null) },
@@ -354,6 +368,28 @@ private fun DetailScreen(vm: StarReacherViewModel, id: String, snackbar: Snackba
                 contentPadding = PaddingValues(12.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
+                val plan = lastPlan
+                if (plan != null && plan.programId == p.id) {
+                    item(key = "plan") {
+                        Card(Modifier.fillMaxWidth()) {
+                            Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        "AI iteration",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.primary,
+                                    )
+                                    Spacer(Modifier.height(4.dp))
+                                    Text(plan.summary, style = MaterialTheme.typography.bodyMedium)
+                                }
+                                IconButton(onClick = { vm.clearLastPlan() }) {
+                                    Icon(Icons.Default.Close, contentDescription = "Dismiss")
+                                }
+                            }
+                        }
+                    }
+                }
                 p.days.forEach { day ->
                     item(key = "day-${day.id}") {
                         DayHeader(
@@ -471,6 +507,19 @@ private fun DetailScreen(vm: StarReacherViewModel, id: String, snackbar: Snackba
                 }) { Text("Save") }
             },
             dismissButton = { TextButton(onClick = { editSet = null }) { Text("Cancel") } },
+        )
+    }
+
+    if (iterationOpen && p != null) {
+        IterationDialog(
+            programName = p.name,
+            photoCount = photos.size,
+            busy = planBusy,
+            onDismiss = { iterationOpen = false },
+            onRun = { note, includePhotos ->
+                iterationOpen = false
+                vm.planIteration(p.id, note, includePhotos)
+            },
         )
     }
 }
@@ -800,6 +849,63 @@ private fun SettingsScreen(vm: StarReacherViewModel, snackbar: SnackbarHostState
             Spacer(Modifier.height(4.dp))
             Text(
                 "After a workout finishes, the coach reviews that session and your recent history and leaves a short note. You can also ask for a note on any past session from History. Notes are stored with the session and sync with your backups.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+
+            Spacer(Modifier.height(20.dp))
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.3f))
+            Spacer(Modifier.height(16.dp))
+
+            Text("Profile and goals", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.height(4.dp))
+            Text(
+                "Used by the AI coach when it designs a new program iteration or writes session notes.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = draft.profile.bodyWeight,
+                    onValueChange = { draft = draft.copy(profile = draft.profile.copy(bodyWeight = it)) },
+                    label = { Text("Body weight") },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f),
+                )
+                OutlinedTextField(
+                    value = draft.profile.goalWeight,
+                    onValueChange = { draft = draft.copy(profile = draft.profile.copy(goalWeight = it)) },
+                    label = { Text("Goal weight") },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            Spacer(Modifier.height(8.dp))
+            OutlinedTextField(
+                value = draft.profile.goal,
+                onValueChange = { draft = draft.copy(profile = draft.profile.copy(goal = it)) },
+                label = { Text("Training goal (e.g. recomp, cut, strength)") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Spacer(Modifier.height(8.dp))
+            OutlinedTextField(
+                value = draft.profile.lookGoal,
+                onValueChange = { draft = draft.copy(profile = draft.profile.copy(lookGoal = it)) },
+                label = { Text("Physique focus (e.g. broader shoulders, bigger chest)") },
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Spacer(Modifier.height(8.dp))
+            OutlinedTextField(
+                value = draft.profile.notes,
+                onValueChange = { draft = draft.copy(profile = draft.profile.copy(notes = it)) },
+                label = { Text("Other context (injuries, schedule, preferences)") },
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Spacer(Modifier.height(6.dp))
+            Text(
+                "Progress photos live behind the photo icon on the main screen.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )

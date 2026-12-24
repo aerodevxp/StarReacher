@@ -44,6 +44,7 @@ class SyncEngine(
         const val SETTINGS_FILE = "settings.json"
         const val WORKOUTS_DIR = "workouts/"
         const val HISTORY_DIR = "history/"
+        const val PHOTOS_DIR = "photos/"
         const val ACTIVE_SESSION_FILE = "active_session.json"
         private const val SETTINGS_REMOTE_NAME = "settings.json"
     }
@@ -256,6 +257,8 @@ class SyncEngine(
         for (f in workouts) out += WORKOUTS_DIR + f.name to f
         val history = store.historyDir.listFiles { f -> f.isFile && f.name.endsWith(".json") } ?: emptyArray()
         for (f in history) out += HISTORY_DIR + f.name to f
+        val photos = store.photosDir.listFiles { f -> f.isFile } ?: emptyArray()
+        for (f in photos) out += PHOTOS_DIR + f.name to f
         val active = File(store.rootDir, ACTIVE_SESSION_FILE)
         if (active.isFile) out += ACTIVE_SESSION_FILE to active
         return out
@@ -267,6 +270,8 @@ class SyncEngine(
                 File(store.workoutsDir, remoteName.removePrefix(WORKOUTS_DIR))
             remoteName.startsWith(HISTORY_DIR) ->
                 File(store.historyDir, remoteName.removePrefix(HISTORY_DIR))
+            remoteName.startsWith(PHOTOS_DIR) ->
+                File(store.photosDir, remoteName.removePrefix(PHOTOS_DIR))
             else -> File(store.rootDir, remoteName)
         }
         store.writeBytesAtomic(target, bytes)

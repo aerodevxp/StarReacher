@@ -47,7 +47,10 @@ data class WorkoutProgram(
     val days: List<WorkoutDay> = emptyList(),
     val notes: String = "",
     val updatedAt: Long = System.currentTimeMillis(),
+    val parentId: String = "",
+    val iteration: Int = 1,
 ) {
     val exerciseCount: Int get() = days.sumOf { it.exercises.size }
     val setCount: Int get() = days.sumOf { d -> d.exercises.sumOf { it.sets.size } }
+    val isIteration: Boolean get() = parentId.isNotBlank()
 }

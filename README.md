@@ -77,6 +77,29 @@ feedback for the next workout (what to load, what to push, what to fix).
   card with a *Try again* button; nothing is written to history.
 - Notes are computed on the same OpenAI-compatible endpoint configured in Settings → **AI coach**.
 
+## AI program iterations
+
+From any program's overflow menu choose **New AI iteration**. The coach designs the next version of
+that program from what you actually did:
+
+- **Logged workouts** — recent sessions plus a per-exercise progression digest (best set per
+  session, oldest to newest, with the best weight and change since the first shown session).
+- **Profile and goals** — current/goal body weight, training goal, physique focus and free-form
+  notes, entered in Settings → *Profile and goals*.
+- **Progress photos (optional)** — the 4 most recent photos are sent as image parts to a
+  vision-capable model, together with their date, body weight and note. The prompt forbids
+  estimating body-fat percentage or making medical claims from them.
+- **Your note** — an optional "focus on" field per iteration.
+
+The result is a **new program**, not an overwrite: fresh ids, `parentId` pointing at the base
+program, `iteration` incremented, and a `· vN` suffix on the name. The summary the model returns is
+shown as a banner at the top of the new program. The reply is parsed defensively (fenced JSON or a
+bare program object, any surrounding prose ignored); replies with no usable sets are rejected.
+
+Photos are managed behind the photo icon on the main screen: pick from the gallery (downscaled to
+1280px, EXIF rotation fixed), label them with body weight/notes, delete them. They live in
+`photos/<id>.jpg` + `photos/<id>.json` and are included in FTP/SMB backup sync.
+
 ## Sync model
 
 Each sync compares three hashes per file: local content, remote content, and the hash recorded at the end of the previous sync (stored in `sync_state.json` on the device).
