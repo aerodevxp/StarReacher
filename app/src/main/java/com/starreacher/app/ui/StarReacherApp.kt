@@ -24,6 +24,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.MoreVert
@@ -98,6 +99,8 @@ fun StarReacherApp(vm: StarReacherViewModel) {
         when (val s = screen) {
             Screen.Programs -> ProgramsScreen(vm, snackbar)
             is Screen.Detail -> DetailScreen(vm, s.id, snackbar)
+            Screen.Workout -> WorkoutScreen(vm, snackbar)
+            Screen.History -> HistoryScreen(vm, snackbar)
             Screen.Settings -> SettingsScreen(vm, snackbar)
             Screen.Chat -> ChatScreen(vm, snackbar)
         }
@@ -124,6 +127,7 @@ fun StarReacherApp(vm: StarReacherViewModel) {
 @Composable
 private fun ProgramsScreen(vm: StarReacherViewModel, snackbar: SnackbarHostState) {
     val programs by vm.programs.collectAsState()
+    val session by vm.session.collectAsState()
     var showNew by remember { mutableStateOf(false) }
 
     Scaffold(
@@ -133,6 +137,9 @@ private fun ProgramsScreen(vm: StarReacherViewModel, snackbar: SnackbarHostState
             TopAppBar(
                 title = { Text("Star Reacher") },
                 actions = {
+                    IconButton(onClick = { vm.openHistory() }) {
+                        Icon(Icons.Default.DateRange, contentDescription = "History")
+                    }
                     IconButton(onClick = { vm.syncNow() }) {
                         Icon(Icons.Default.Refresh, contentDescription = "Sync now")
                     }
@@ -154,6 +161,11 @@ private fun ProgramsScreen(vm: StarReacherViewModel, snackbar: SnackbarHostState
                 verticalArrangement = Arrangement.Center,
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
+                val active = session
+                if (active != null) {
+                    ResumeCard(session = active, onResume = { vm.resumeWorkout() })
+                    Spacer(Modifier.height(16.dp))
+                }
                 Text("No workouts yet", style = MaterialTheme.typography.titleMedium)
                 Spacer(Modifier.height(8.dp))
                 Text(
@@ -168,6 +180,12 @@ private fun ProgramsScreen(vm: StarReacherViewModel, snackbar: SnackbarHostState
                 contentPadding = PaddingValues(12.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
+                val active = session
+                if (active != null) {
+                    item(key = "resume") {
+                        ResumeCard(session = active, onResume = { vm.resumeWorkout() })
+                    }
+                }
                 items(programs, key = { it.id }) { program ->
                     Card(
                         modifier = Modifier.fillMaxWidth().clickable { vm.openProgram(program.id) },
@@ -338,7 +356,11 @@ private fun DetailScreen(vm: StarReacherViewModel, id: String, snackbar: Snackba
             ) {
                 p.days.forEach { day ->
                     item(key = "day-${day.id}") {
-                        DayHeader(day, onAddExercise = { addExerciseFor = day.id })
+                        DayHeader(
+                            day = day,
+                            onStart = { vm.startWorkout(p.id, day.id) },
+                            onAddExercise = { addExerciseFor = day.id },
+                        )
                     }
                     items(day.exercises, key = { it.id }) { exercise ->
                         ExerciseCard(
@@ -454,7 +476,7 @@ private fun DetailScreen(vm: StarReacherViewModel, id: String, snackbar: Snackba
 }
 
 @Composable
-private fun DayHeader(day: WorkoutDay, onAddExercise: () -> Unit) {
+private fun DayHeader(day: WorkoutDay, onStart: () -> Unit, onAddExercise: () -> Unit) {
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
@@ -465,7 +487,11 @@ private fun DayHeader(day: WorkoutDay, onAddExercise: () -> Unit) {
             style = MaterialTheme.typography.titleMedium,
             fontWeight = FontWeight.Bold,
             color = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.weight(1f),
         )
+        if (day.exercises.any { it.sets.isNotEmpty() }) {
+            TextButton(onClick = onStart) { Text("Start") }
+        }
         TextButton(onClick = onAddExercise) { Text("Add exercise") }
     }
 }
@@ -662,7 +688,38 @@ private fun SettingsScreen(vm: StarReacherViewModel, snackbar: SnackbarHostState
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                 modifier = Modifier.fillMaxWidth(),
             )
+            Spacer(Modifier.height(16.dp))
+
+            Text("Workout mode", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
             Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = draft.defaultRestSeconds.toString(),
+                    onValueChange = { draft = draft.copy(defaultRestSeconds = it.toIntOrNull() ?: draft.defaultRestSeconds) },
+                    label = { Text("Default rest (s)") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.weight(1f),
+                )
+                OutlinedTextField(
+                    value = draft.transitionExtraSeconds.toString(),
+                    onValueChange = { draft = draft.copy(transitionExtraSeconds = it.toIntOrNull() ?: draft.transitionExtraSeconds) },
+                    label = { Text("Transition extra (s)") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            Spacer(Modifier.height(4.dp))
+            Text(
+                "Default rest is used when an exercise has no usable rest time. The transition extra is added on top when moving to a different exercise.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            SwitchRow("Continue automatically when rest ends", draft.autoAdvanceRest) {
+                draft = draft.copy(autoAdvanceRest = it)
+            }
+            Spacer(Modifier.height(16.dp))
 
             Text(
                 "The device keeps its copy. Changes are backed up to the server, and if the server has a newer version of a file it is imported to the device. Passwords and AI keys are never uploaded.",

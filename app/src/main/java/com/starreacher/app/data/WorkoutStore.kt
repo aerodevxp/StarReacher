@@ -13,14 +13,17 @@ import java.io.File
  */
 class WorkoutStore(val rootDir: File) {
     val workoutsDir: File = File(rootDir, "workouts")
+    val historyDir: File = File(rootDir, "history")
     val settingsFile: File = File(rootDir, "settings.json")
     private val syncStateFile: File = File(rootDir, "sync_state.json")
+    private val activeSessionFile: File = File(rootDir, "active_session.json")
     private val mutex = Mutex()
 
     constructor(context: Context) : this(File(context.filesDir, "starreacher"))
 
     init {
         workoutsDir.mkdirs()
+        historyDir.mkdirs()
     }
 
     suspend fun programs(): List<WorkoutProgram> = withContext(Dispatchers.IO) {
@@ -80,6 +83,61 @@ class WorkoutStore(val rootDir: File) {
 
     suspend fun saveSyncState(state: SyncState) = withContext(Dispatchers.IO) {
         mutex.withLock { writeAtomically(syncStateFile, AppJson.encodeToString(SyncState.serializer(), state)) }
+    }
+
+    // ---- workout session + history -----------------------------------------------------
+
+    suspend fun activeSession(): WorkoutSession? = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            if (!activeSessionFile.exists()) null
+            else runCatching {
+                AppJson.decodeFromString(WorkoutSession.serializer(), activeSessionFile.readText())
+            }.getOrNull()
+        }
+    }
+
+    /** Passing null clears the in-progress workout. */
+    suspend fun saveActiveSession(session: WorkoutSession?) = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            if (session == null) {
+                activeSessionFile.delete()
+            } else {
+                writeAtomically(
+                    activeSessionFile,
+                    AppJson.encodeToString(WorkoutSession.serializer(), session),
+                )
+            }
+        }
+    }
+
+    /** Finished workouts, newest first. */
+    suspend fun history(): List<HistoryEntry> = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            (historyDir.listFiles { f -> f.isFile && f.name.endsWith(".json") } ?: emptyArray())
+                .mapNotNull { file ->
+                    if (!file.exists()) null
+                    else runCatching {
+                        AppJson.decodeFromString(HistoryEntry.serializer(), file.readText())
+                    }.getOrNull()
+                }
+                .sortedByDescending { it.finishedAt }
+        }
+    }
+
+    suspend fun saveHistoryEntry(entry: HistoryEntry) = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            writeAtomically(
+                File(historyDir, "${entry.id}.json"),
+                AppJson.encodeToString(HistoryEntry.serializer(), entry),
+            )
+        }
+    }
+
+    suspend fun deleteHistoryEntry(id: String) = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            File(historyDir, "$id.json").delete()
+            Unit
+        }
     }
 
     suspend fun writeBytesAtomic(target: File, bytes: ByteArray) = withContext(Dispatchers.IO) {

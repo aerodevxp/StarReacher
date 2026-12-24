@@ -1,16 +1,22 @@
 package com.starreacher.app.ui
 
 import android.app.Application
+import android.os.VibrationEffect
+import android.os.Vibrator
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.starreacher.app.StarReacherApplication
 import com.starreacher.app.ai.AiMessage
 import com.starreacher.app.data.AppRepository
 import com.starreacher.app.data.AppSettings
+import com.starreacher.app.data.HistoryEntry
+import com.starreacher.app.data.SessionPhase
 import com.starreacher.app.data.SetEntry
 import com.starreacher.app.data.SyncState
 import com.starreacher.app.data.WorkoutDay
 import com.starreacher.app.data.WorkoutProgram
+import com.starreacher.app.data.WorkoutSession
+import com.starreacher.app.data.createSession
 import com.starreacher.app.data.newId
 import com.starreacher.app.sync.SyncResult
 import kotlinx.coroutines.delay
@@ -22,6 +28,8 @@ import kotlinx.coroutines.launch
 sealed interface Screen {
     data object Programs : Screen
     data class Detail(val id: String) : Screen
+    data object Workout : Screen
+    data object History : Screen
     data object Settings : Screen
     data object Chat : Screen
 }
@@ -54,7 +62,21 @@ class StarReacherViewModel(app: Application) : AndroidViewModel(app) {
     private val _chat = MutableStateFlow<List<ChatItem>>(emptyList())
     val chat: StateFlow<List<ChatItem>> = _chat.asStateFlow()
 
-    private var history: List<AiMessage> = emptyList()
+    val session: StateFlow<WorkoutSession?> = repo.session
+    val history: StateFlow<List<HistoryEntry>> = repo.history
+    val lastFinished: StateFlow<HistoryEntry?> = repo.lastFinished
+
+    private val _clock = MutableStateFlow(System.currentTimeMillis())
+    val clock: StateFlow<Long> = _clock.asStateFlow()
+
+    private val _weightInput = MutableStateFlow("")
+    val weightInput: StateFlow<String> = _weightInput.asStateFlow()
+
+    private val _repsInput = MutableStateFlow("")
+    val repsInput: StateFlow<String> = _repsInput.asStateFlow()
+
+    private var seededSetId: String? = null
+    private var chatHistory: List<AiMessage> = emptyList()
 
     init {
         viewModelScope.launch {
@@ -72,6 +94,34 @@ class StarReacherViewModel(app: Application) : AndroidViewModel(app) {
                 if (current.autoSync && current.isRemoteConfigured()) {
                     runCatching { repo.sync() }
                 }
+            }
+        }
+        // Rest-timer ticker: counts down from the persisted deadline and advances the phase.
+        viewModelScope.launch {
+            while (true) {
+                delay(200)
+                val current = repo.session.value ?: continue
+                val now = System.currentTimeMillis()
+                _clock.value = now
+                if (current.phase == SessionPhase.RESTING || current.phase == SessionPhase.TRANSITION) {
+                    val ticked = current.tick(now)
+                    if (ticked != current) {
+                        repo.persistSession(ticked)
+                        if (ticked.restRemaining(now) == 0L) vibrateRestDone()
+                    }
+                }
+            }
+        }
+        // Keep the weight/reps inputs in step with the set that is currently up.
+        viewModelScope.launch {
+            repo.session.collect { s ->
+                val set = s?.currentSet
+                if (set?.id != seededSetId) {
+                    seededSetId = set?.id
+                    _weightInput.value = set?.weight.orEmpty()
+                    _repsInput.value = set?.reps.orEmpty()
+                }
+                if (s != null) _clock.value = System.currentTimeMillis()
             }
         }
     }
@@ -234,8 +284,8 @@ class StarReacherViewModel(app: Application) : AndroidViewModel(app) {
             _busy.value = "Thinking…"
             try {
                 val agent = repo.newAgent(currentSettings)
-                val reply = agent.send(history, repo.selectedId(), text)
-                history = reply.messages
+                val reply = agent.send(chatHistory, repo.selectedId(), text)
+                chatHistory = reply.messages
                 _chat.value = _chat.value + ChatItem("assistant", reply.text)
                 if (reply.programChanged) {
                     repo.refreshPrograms()
@@ -254,7 +304,196 @@ class StarReacherViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun clearChat() {
-        history = emptyList()
+        chatHistory = emptyList()
         _chat.value = emptyList()
+    }
+
+    // ---- workout session ---------------------------------------------------------------
+
+    private fun vibrateRestDone() {
+        runCatching {
+            val vibrator = getApplication<Application>().getSystemService(Vibrator::class.java)
+            vibrator?.vibrate(VibrationEffect.createWaveform(longArrayOf(0, 220, 140, 220), -1))
+        }
+    }
+
+    fun setWeightInput(value: String) {
+        _weightInput.value = value
+    }
+
+    fun setRepsInput(value: String) {
+        _repsInput.value = value
+    }
+
+    fun startWorkout(programId: String, dayId: String) {
+        val existing = repo.session.value
+        if (existing != null && !existing.isFinished) {
+            _message.value = "A workout is already in progress — resume or discard it first"
+            _screen.value = Screen.Workout
+            return
+        }
+        viewModelScope.launch {
+            val program = repo.store.program(programId)
+            if (program == null) {
+                _message.value = "Program not found"
+                return@launch
+            }
+            val day = program.days.firstOrNull { it.id == dayId }
+            if (day == null) {
+                _message.value = "Day not found"
+                return@launch
+            }
+            val created = createSession(
+                program = program,
+                day = day,
+                now = System.currentTimeMillis(),
+                settings = repo.settings.value,
+                history = repo.history.value,
+            )
+            if (created == null) {
+                _message.value = "That day has no sets to track"
+                return@launch
+            }
+            repo.clearLastFinished()
+            repo.startSession(created)
+            _screen.value = Screen.Workout
+        }
+    }
+
+    fun resumeWorkout() {
+        if (repo.session.value != null) _screen.value = Screen.Workout
+    }
+
+    private suspend fun commitSession(next: WorkoutSession) {
+        if (next.isFinished) repo.finishSession(next) else repo.persistSession(next)
+    }
+
+    fun completeSet() {
+        val current = repo.session.value ?: return
+        if (current.phase != SessionPhase.WORKING) return
+        val now = System.currentTimeMillis()
+        val set = current.currentSet
+        val weight = _weightInput.value.trim().ifBlank { set?.targetWeight.orEmpty() }
+        val reps = _repsInput.value.trim().ifBlank { set?.targetReps.orEmpty() }
+        val extra = repo.settings.value.transitionExtraSeconds.coerceIn(0, 600) * 1000L
+        viewModelScope.launch {
+            commitSession(current.completeCurrentSet(now, weight, reps, extra))
+        }
+    }
+
+    fun skipRest() {
+        val current = repo.session.value ?: return
+        if (current.phase == SessionPhase.WORKING) return
+        viewModelScope.launch { repo.persistSession(current.skipRest()) }
+    }
+
+    fun pauseRest() {
+        val current = repo.session.value ?: return
+        viewModelScope.launch { repo.persistSession(current.pauseRest(System.currentTimeMillis())) }
+    }
+
+    fun resumeRest() {
+        val current = repo.session.value ?: return
+        viewModelScope.launch { repo.persistSession(current.resumeRest(System.currentTimeMillis())) }
+    }
+
+    fun addRestTime(seconds: Int) {
+        val current = repo.session.value ?: return
+        if (current.phase == SessionPhase.WORKING) return
+        viewModelScope.launch {
+            repo.persistSession(current.addRestTime(System.currentTimeMillis(), seconds * 1000L))
+        }
+    }
+
+    fun skipExercise() {
+        val current = repo.session.value ?: return
+        if (current.isFinished) return
+        viewModelScope.launch {
+            commitSession(current.skipExercise(System.currentTimeMillis()))
+        }
+    }
+
+    fun addSet() {
+        val current = repo.session.value ?: return
+        if (current.isFinished) return
+        viewModelScope.launch { repo.persistSession(current.addSet()) }
+    }
+
+    fun undoLastSet() {
+        val current = repo.session.value ?: return
+        if (current.phase == SessionPhase.WORKING && current.completedSets == 0) return
+        viewModelScope.launch { repo.persistSession(current.undoLastSet()) }
+    }
+
+    fun finishEarly() {
+        val current = repo.session.value ?: return
+        viewModelScope.launch { commitSession(current.forceFinish(System.currentTimeMillis())) }
+    }
+
+    fun discardWorkout() {
+        viewModelScope.launch {
+            repo.persistSession(null)
+            repo.clearLastFinished()
+            _screen.value = Screen.Programs
+            _message.value = "Workout discarded"
+        }
+    }
+
+    fun undoFinish() {
+        viewModelScope.launch {
+            val reopened = repo.undoFinish()
+            if (reopened != null) {
+                _screen.value = Screen.Workout
+                _message.value = "Last set reopened"
+            }
+        }
+    }
+
+    fun dismissSummary() {
+        repo.clearLastFinished()
+        _screen.value = Screen.Programs
+        viewModelScope.launch {
+            repo.refreshPrograms()
+            repo.refreshHistory()
+        }
+    }
+
+    /** Starts the day that follows the one in [entry], wrapping to the first trainable day. */
+    fun startNextDay(entry: HistoryEntry) {
+        viewModelScope.launch {
+            val program = entry.programId.takeIf { it.isNotBlank() }?.let { repo.store.program(it) }
+                ?: repo.programs.value.firstOrNull()
+            if (program == null) {
+                _message.value = "Program not found"
+                return@launch
+            }
+            val days = program.days.filter { d -> d.exercises.any { it.sets.isNotEmpty() } }
+            if (days.isEmpty()) {
+                _message.value = "No trainable days in that program"
+                return@launch
+            }
+            val currentIndex = days.indexOfFirst { it.id == entry.dayId }
+            val next = if (currentIndex >= 0 && days.size > 1) {
+                days[(currentIndex + 1) % days.size]
+            } else {
+                days.first()
+            }
+            startWorkout(program.id, next.id)
+        }
+    }
+
+    fun openHistory() {
+        _screen.value = Screen.History
+    }
+
+    fun closeHistory() {
+        _screen.value = Screen.Programs
+    }
+
+    fun deleteHistory(id: String) {
+        viewModelScope.launch {
+            repo.deleteHistory(id)
+            _message.value = "Deleted"
+        }
     }
 }

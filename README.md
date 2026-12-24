@@ -21,6 +21,42 @@ Requirements: JDK 17+ (21 recommended), Android SDK with platform 36 and build-t
 The debug APK lands in `app/build/outputs/apk/debug/app-debug.apk`.
 `ANDROID_HOME` (or `sdk.dir` in `local.properties`) must point at an Android SDK.
 
+## Workout mode
+
+Tap **Start** on any day in a program to run a guided session:
+
+- **Set → rest → set**, one set at a time. When a set is marked done the rest timer starts, then the
+  next set is selected automatically. Moving to a new exercise adds the "transition extra" rest
+  (default 60s on top of that exercise's own rest) so you have time to change equipment.
+- Rest durations come from each exercise's `Rest` field (`2-3 min` → 150s, `60-90 sec` → 75s, ranges
+  use the midpoint). Exercises without a parseable rest fall back to the default rest in Settings.
+- The timer is stored as `(remaining, startedAt)` and derived from the wall clock, so pausing,
+  `+30s`, and killing the app mid-rest all resume with no drift. A short vibration fires when rest
+  ends.
+- Controls: **Add set**, **Undo set**, **Skip exercise**, **Finish workout**, **Discard workout**.
+  Finishing early keeps the completed sets and records anything left as skipped.
+- The screen stays awake for the duration of the session.
+
+Extras that come with it:
+
+- **Persisted session** (`active_session.json`): if Android kills the app mid-workout, the programs
+  list shows a *Workout in progress* card and you resume exactly where you were.
+- **Last time** hints: while you train an exercise, the weight×reps from its most recent session is
+  shown above the inputs.
+- **History** (calendar icon on the programs list): every finished session with duration, sets,
+  reps, volume, and per-exercise breakdown. Entries are stored as `history/<id>.json`.
+- **PR detection**: a set is flagged `PR` when its numeric weight beats the best previously recorded
+  weight for the same exercise (first ever weight is a baseline, not a PR). PRs show on the summary
+  and in history.
+- **Start next day** on the summary: jumps straight into the next trainable day of the same program.
+- **Undo last set and reopen**: from the summary, removes the history entry and reopens the session
+  with the last set un-marked.
+- Settings → **Workout mode**: default rest seconds, transition extra seconds, and whether rest
+  continues automatically when it ends.
+
+History (`history/*.json`) and the active session are included in backup sync, so sessions recorded
+on another device merge in on the next sync like programs do.
+
 ## Sync model
 
 Each sync compares three hashes per file: local content, remote content, and the hash recorded at the end of the previous sync (stored in `sync_state.json` on the device).

@@ -29,12 +29,85 @@ class AppRepository(val store: WorkoutStore) : AgentHost {
     private val _lastSync = MutableStateFlow<SyncResult?>(null)
     val lastSync: StateFlow<SyncResult?> = _lastSync.asStateFlow()
 
+    private val _session = MutableStateFlow<WorkoutSession?>(null)
+    val session: StateFlow<WorkoutSession?> = _session.asStateFlow()
+
+    private val _history = MutableStateFlow<List<HistoryEntry>>(emptyList())
+    val history: StateFlow<List<HistoryEntry>> = _history.asStateFlow()
+
+    private val _lastFinished = MutableStateFlow<HistoryEntry?>(null)
+    val lastFinished: StateFlow<HistoryEntry?> = _lastFinished.asStateFlow()
+
     private var selectedProgramId: String? = null
+    private var lastFinishedSnapshot: WorkoutSession? = null
 
     suspend fun bootstrap() {
         refreshPrograms()
         _settings.value = store.settings()
         _syncState.value = store.syncState()
+        refreshHistory()
+        val saved = store.activeSession()
+        if (saved != null && !saved.isFinished) {
+            _session.value = saved.tick(System.currentTimeMillis())
+        }
+    }
+
+    suspend fun refreshHistory() {
+        _history.value = store.history()
+    }
+
+    /** In-memory update without touching disk; used for in-progress text edits. */
+    fun updateSessionInMemory(session: WorkoutSession?) {
+        _session.value = session
+    }
+
+    suspend fun persistSession(session: WorkoutSession?) {
+        _session.value = session
+        store.saveActiveSession(session)
+    }
+
+    /** Persists the finished session to history and clears the active session. */
+    suspend fun finishSession(session: WorkoutSession): HistoryEntry {
+        val prior = store.history()
+        val entry = HistoryCalc.historyEntryFor(session, prior)
+        store.saveHistoryEntry(entry)
+        store.saveActiveSession(null)
+        lastFinishedSnapshot = session
+        _session.value = null
+        _lastFinished.value = entry
+        refreshHistory()
+        return entry
+    }
+
+    fun clearLastFinished() {
+        _lastFinished.value = null
+        lastFinishedSnapshot = null
+    }
+
+    suspend fun startSession(session: WorkoutSession) {
+        store.saveActiveSession(session)
+        _session.value = session
+        _lastFinished.value = null
+        lastFinishedSnapshot = null
+    }
+
+    /** Removes the just-finished history entry and reopens the session with its last set undone. */
+    suspend fun undoFinish(): WorkoutSession? {
+        val entry = _lastFinished.value ?: return null
+        val snapshot = lastFinishedSnapshot ?: return null
+        store.deleteHistoryEntry(entry.id)
+        val reopened = snapshot.undoLastSet()
+        lastFinishedSnapshot = null
+        store.saveActiveSession(reopened)
+        _session.value = reopened
+        _lastFinished.value = null
+        refreshHistory()
+        return reopened
+    }
+
+    suspend fun deleteHistory(id: String) {
+        store.deleteHistoryEntry(id)
+        refreshHistory()
     }
 
     suspend fun refreshPrograms() {
@@ -79,6 +152,7 @@ class AppRepository(val store: WorkoutStore) : AgentHost {
         _lastSync.value = result
         _syncState.value = store.syncState()
         refreshPrograms()
+        refreshHistory()
         _settings.value = store.settings()
         return result
     }

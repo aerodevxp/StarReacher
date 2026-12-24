@@ -50,7 +50,7 @@ class SmbRemoteStorage(private val settings: AppSettings) : RemoteStorage {
     override suspend fun list(): List<RemoteEntry> = withContext(Dispatchers.IO) {
         ensureBase()
         val out = mutableListOf<RemoteEntry>()
-        for (key in listOf("", "workouts/")) {
+        for (key in listOf("", "workouts/", "history/")) {
             val dir = file(key)
             if (!dir.exists()) continue
             val children = dir.listFiles() ?: continue

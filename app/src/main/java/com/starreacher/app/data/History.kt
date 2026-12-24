@@ -1,0 +1,143 @@
+package com.starreacher.app.data
+
+import kotlinx.serialization.Serializable
+
+@Serializable
+data class HistorySet(
+    val exerciseName: String,
+    val label: String = "",
+    val weight: String = "",
+    val reps: String = "",
+    val note: String = "",
+    val completedAt: Long = 0L,
+    val isPr: Boolean = false,
+)
+
+@Serializable
+data class HistoryEntry(
+    val id: String,
+    val programId: String = "",
+    val programName: String = "",
+    val dayId: String = "",
+    val dayTitle: String = "",
+    val startedAt: Long = 0L,
+    val finishedAt: Long = 0L,
+    val sets: List<HistorySet> = emptyList(),
+    val skipped: List<String> = emptyList(),
+) {
+    val durationMs: Long get() = (finishedAt - startedAt).coerceAtLeast(0L)
+    val totalReps: Int get() = sets.sumOf { HistoryCalc.parseReps(it.reps) }
+    val volume: Double
+        get() = sets.sumOf { (HistoryCalc.parseWeightLbs(it.weight) ?: 0.0) * HistoryCalc.parseReps(it.reps) }
+    val prCount: Int get() = sets.count { it.isPr }
+}
+
+object HistoryCalc {
+    private val weightPattern = Regex("""^~?(\d+(?:\.\d+)?)(?:\s*[x×]\s*\d+)?\s*(?:lbs?|kg)?$""", RegexOption.IGNORE_CASE)
+    private val anyNumber = Regex("""(\d+)""")
+    private val spaces = Regex("""\s+""")
+
+    /** Only clean numeric weights count toward volume and PRs. "BW", "plate10" etc. return null. */
+    fun parseWeightLbs(raw: String): Double? {
+        val t = raw.trim()
+        if (t.isEmpty()) return null
+        val m = weightPattern.matchEntire(t) ?: return null
+        return m.groupValues[1].toDoubleOrNull()
+    }
+
+    fun parseReps(raw: String): Int =
+        anyNumber.find(raw)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+
+    fun normalizeName(name: String): String = spaces.replace(name.trim().lowercase(), " ")
+
+    fun setLabel(weight: String, reps: String): String {
+        val w = weight.trim()
+        val r = reps.trim()
+        return when {
+            w.isNotEmpty() && r.isNotEmpty() -> "$w×$r"
+            w.isNotEmpty() -> w
+            r.isNotEmpty() -> "×$r"
+            else -> "done"
+        }
+    }
+
+    /** "150×8 · 160×8" from the most recent session containing this exercise. */
+    fun lastSummary(history: List<HistoryEntry>, exerciseName: String, maxSets: Int = 5): String {
+        val key = normalizeName(exerciseName)
+        if (key.isEmpty()) return ""
+        val entry = history.sortedByDescending { it.finishedAt }
+            .firstOrNull { e -> e.sets.any { normalizeName(it.exerciseName) == key } } ?: return ""
+        val sets = entry.sets.filter { normalizeName(it.exerciseName) == key }.take(maxSets)
+        return sets.joinToString(" · ") { setLabel(it.weight, it.reps) }
+    }
+
+    /** Highest numeric weight ever recorded per exercise (normalised name). */
+    fun bestWeights(history: List<HistoryEntry>): Map<String, Double> {
+        val out = mutableMapOf<String, Double>()
+        for (e in history) {
+            for (s in e.sets) {
+                val w = parseWeightLbs(s.weight) ?: continue
+                val key = normalizeName(s.exerciseName)
+                if (key.isEmpty()) continue
+                if (w > (out[key] ?: Double.NEGATIVE_INFINITY)) out[key] = w
+            }
+        }
+        return out
+    }
+
+    /**
+     * Flags sets that beat the previous best weight for the same exercise. The first ever weight
+     * for an exercise is a baseline, not a PR. Within a session the best so far keeps climbing.
+     */
+    fun markPrs(entry: HistoryEntry, priorHistory: List<HistoryEntry>): HistoryEntry {
+        val prior = bestWeights(priorHistory.filter { it.id != entry.id }).toMutableMap()
+        val order = entry.sets.indices.sortedBy { entry.sets[it].completedAt }
+        val flags = BooleanArray(entry.sets.size)
+        for (i in order) {
+            val s = entry.sets[i]
+            val w = parseWeightLbs(s.weight) ?: continue
+            val key = normalizeName(s.exerciseName)
+            if (key.isEmpty()) continue
+            val best = prior[key]
+            if (best != null && w > best) {
+                flags[i] = true
+                prior[key] = w
+            } else if (best == null) {
+                prior[key] = w
+            }
+        }
+        if (flags.none { it }) return entry
+        return entry.copy(
+            sets = entry.sets.mapIndexed { i, s -> if (flags[i]) s.copy(isPr = true) else s },
+        )
+    }
+
+    fun historyEntryFor(session: WorkoutSession, priorHistory: List<HistoryEntry>): HistoryEntry {
+        val sets = session.exercises.flatMap { ex ->
+            ex.sets.filter { it.completed }.map { s ->
+                HistorySet(
+                    exerciseName = ex.name,
+                    label = s.label,
+                    weight = s.weight.trim(),
+                    reps = s.reps.trim(),
+                    note = s.note,
+                    completedAt = s.completedAt,
+                )
+            }
+        }.sortedBy { it.completedAt }
+        return markPrs(
+            HistoryEntry(
+                id = session.id,
+                programId = session.programId,
+                programName = session.programName,
+                dayId = session.dayId,
+                dayTitle = session.dayTitle,
+                startedAt = session.startedAt,
+                finishedAt = session.finishedAt.takeIf { it > 0L } ?: System.currentTimeMillis(),
+                sets = sets,
+                skipped = session.skipped,
+            ),
+            priorHistory,
+        )
+    }
+}

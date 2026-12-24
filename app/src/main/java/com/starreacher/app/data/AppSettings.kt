@@ -18,6 +18,9 @@ data class AppSettings(
     val aiBaseUrl: String = "https://api.venice.ai/api/v1",
     val aiModel: String = "venice-uncensored",
     val aiApiKey: String = "",
+    val defaultRestSeconds: Int = 120,
+    val transitionExtraSeconds: Int = 60,
+    val autoAdvanceRest: Boolean = true,
 ) {
     val isSmb: Boolean get() = protocol.equals("SMB", ignoreCase = true)
 
