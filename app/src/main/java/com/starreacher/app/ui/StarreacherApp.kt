@@ -1,0 +1,854 @@
+package com.starreacher.app.ui
+
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Send
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Card
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.starreacher.app.data.AppSettings
+import com.starreacher.app.data.SetEntry
+import com.starreacher.app.data.WorkoutDay
+import com.starreacher.app.data.WorkoutProgram
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+@Composable
+fun StarreacherApp(vm: StarreacherViewModel) {
+    val screen by vm.screen.collectAsState()
+    val message by vm.message.collectAsState()
+    val busy by vm.busy.collectAsState()
+    val snackbar = remember { SnackbarHostState() }
+
+    LaunchedEffect(message) {
+        val m = message
+        if (m != null) {
+            snackbar.showSnackbar(m)
+            vm.clearMessage()
+        }
+    }
+
+    Box(Modifier.fillMaxSize()) {
+        when (val s = screen) {
+            Screen.Programs -> ProgramsScreen(vm, snackbar)
+            is Screen.Detail -> DetailScreen(vm, s.id, snackbar)
+            Screen.Settings -> SettingsScreen(vm, snackbar)
+            Screen.Chat -> ChatScreen(vm, snackbar)
+        }
+        val b = busy
+        if (b != null) {
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceVariant,
+                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 72.dp),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                ) {
+                    CircularProgressIndicator(Modifier.height(18.dp).width(18.dp), strokeWidth = 2.dp)
+                    Spacer(Modifier.width(12.dp))
+                    Text(b, style = MaterialTheme.typography.bodyMedium)
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ProgramsScreen(vm: StarreacherViewModel, snackbar: SnackbarHostState) {
+    val programs by vm.programs.collectAsState()
+    var showNew by remember { mutableStateOf(false) }
+
+    Scaffold(
+        snackbarHost = { SnackbarHost(snackbar) },
+        topBar = {
+            TopAppBar(
+                title = { Text("Starreacher") },
+                actions = {
+                    IconButton(onClick = { vm.syncNow() }) {
+                        Icon(Icons.Default.Refresh, contentDescription = "Sync now")
+                    }
+                    IconButton(onClick = { vm.navigate(Screen.Settings) }) {
+                        Icon(Icons.Default.Settings, contentDescription = "Settings")
+                    }
+                },
+            )
+        },
+        floatingActionButton = {
+            FloatingActionButton(onClick = { showNew = true }) {
+                Icon(Icons.Default.Add, contentDescription = "New program")
+            }
+        },
+    ) { padding ->
+        if (programs.isEmpty()) {
+            Column(
+                Modifier.fillMaxSize().padding(padding).padding(32.dp),
+                verticalArrangement = Arrangement.Center,
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Text("No workouts yet", style = MaterialTheme.typography.titleMedium)
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    "Create one, or paste one of your markdown workout notes to import it.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        } else {
+            LazyColumn(
+                modifier = Modifier.fillMaxSize().padding(padding),
+                contentPadding = PaddingValues(12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                items(programs, key = { it.id }) { program ->
+                    Card(
+                        modifier = Modifier.fillMaxWidth().clickable { vm.openProgram(program.id) },
+                    ) {
+                        Column(Modifier.padding(14.dp)) {
+                            Text(
+                                program.name,
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                "${program.days.size} days · ${program.exerciseCount} exercises · ${program.setCount} sets",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                "Updated ${formatTime(program.updatedAt)}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showNew) {
+        NewProgramDialog(
+            onDismiss = { showNew = false },
+            onCreate = { name, markdown ->
+                showNew = false
+                vm.createProgram(name, markdown)
+            },
+        )
+    }
+}
+
+@Composable
+private fun NewProgramDialog(onDismiss: () -> Unit, onCreate: (String, String) -> Unit) {
+    var name by remember { mutableStateOf("") }
+    var markdown by remember { mutableStateOf("") }
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            val text = runCatching {
+                context.contentResolver.openInputStream(uri)?.use { it.readBytes().decodeToString() }
+            }.getOrNull()
+            if (text != null) {
+                markdown = text
+                if (name.isBlank()) {
+                    name = uri.lastPathSegment?.substringAfterLast('/')?.removeSuffix(".md") ?: ""
+                }
+            }
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("New workout") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    label = { Text("Name") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(Modifier.height(10.dp))
+                OutlinedButton(onClick = { picker.launch(arrayOf("text/*", "*/*")) }) {
+                    Text("Load .md file")
+                }
+                Spacer(Modifier.height(10.dp))
+                OutlinedTextField(
+                    value = markdown,
+                    onValueChange = { markdown = it },
+                    label = { Text("Markdown (optional)") },
+                    minLines = 3,
+                    maxLines = 8,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "Paste or load a markdown workout note to import sets, weights and notes. Leave empty for an empty program.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onCreate(name.trim(), markdown) }) { Text("Create") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        },
+    )
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun DetailScreen(vm: StarreacherViewModel, id: String, snackbar: SnackbarHostState) {
+    val program by vm.openProgram.collectAsState()
+    var menuOpen by remember { mutableStateOf(false) }
+    var renameOpen by remember { mutableStateOf(false) }
+    var addExerciseFor by remember { mutableStateOf<String?>(null) }
+    var editSet by remember { mutableStateOf<Pair<String, SetEntry>?>(null) }
+
+    val p = program
+    Scaffold(
+        snackbarHost = { SnackbarHost(snackbar) },
+        topBar = {
+            TopAppBar(
+                title = {
+                    Text(p?.name ?: "Workout", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                },
+                navigationIcon = {
+                    IconButton(onClick = { vm.backToList() }) {
+                        Icon(Icons.Default.ArrowBack, contentDescription = "Back")
+                    }
+                },
+                actions = {
+                    IconButton(onClick = { vm.navigate(Screen.Chat) }) {
+                        Icon(Icons.Default.Send, contentDescription = "AI coach")
+                    }
+                    Box {
+                        IconButton(onClick = { menuOpen = true }) {
+                            Icon(Icons.Default.MoreVert, contentDescription = "More")
+                        }
+                        DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                            DropdownMenuItem(
+                                text = { Text("Rename") },
+                                leadingIcon = { Icon(Icons.Default.Edit, null) },
+                                onClick = { menuOpen = false; renameOpen = true },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Sync now") },
+                                leadingIcon = { Icon(Icons.Default.Refresh, null) },
+                                onClick = { menuOpen = false; vm.syncNow() },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Delete") },
+                                leadingIcon = { Icon(Icons.Default.Delete, null) },
+                                onClick = { menuOpen = false; vm.deleteProgram(id) },
+                            )
+                        }
+                    }
+                },
+            )
+        },
+    ) { padding ->
+        if (p == null) {
+            Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.Center) {
+                Text("Loading…")
+            }
+        } else {
+            LazyColumn(
+                modifier = Modifier.fillMaxSize().padding(padding),
+                contentPadding = PaddingValues(12.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                p.days.forEach { day ->
+                    item(key = "day-${day.id}") {
+                        DayHeader(day, onAddExercise = { addExerciseFor = day.id })
+                    }
+                    items(day.exercises, key = { it.id }) { exercise ->
+                        ExerciseCard(
+                            exercise = exercise,
+                            onToggleSet = { setId -> vm.toggleSet(exercise.id, setId) },
+                            onEditSet = { set -> editSet = exercise.id to set },
+                            onDelete = { vm.removeExercise(day.id, exercise.id) },
+                        )
+                    }
+                    item(key = "space-${day.id}") { Spacer(Modifier.height(4.dp)) }
+                }
+                item(key = "add-day") {
+                    OutlinedButton(
+                        onClick = { vm.addDay() },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text("Add day") }
+                }
+            }
+        }
+    }
+
+    if (renameOpen && p != null) {
+        var newName by remember { mutableStateOf(p.name) }
+        AlertDialog(
+            onDismissRequest = { renameOpen = false },
+            title = { Text("Rename program") },
+            text = {
+                OutlinedTextField(
+                    value = newName,
+                    onValueChange = { newName = it },
+                    label = { Text("Name") },
+                    singleLine = true,
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    vm.renameProgram(newName.trim().ifBlank { p.name })
+                    renameOpen = false
+                }) { Text("Save") }
+            },
+            dismissButton = { TextButton(onClick = { renameOpen = false }) { Text("Cancel") } },
+        )
+    }
+
+    val dayForExercise = addExerciseFor
+    if (dayForExercise != null) {
+        var exName by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { addExerciseFor = null },
+            title = { Text("Add exercise") },
+            text = {
+                OutlinedTextField(
+                    value = exName,
+                    onValueChange = { exName = it },
+                    label = { Text("Exercise name") },
+                    singleLine = true,
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    if (exName.isNotBlank()) vm.addExercise(dayForExercise, exName.trim())
+                    addExerciseFor = null
+                }) { Text("Add") }
+            },
+            dismissButton = { TextButton(onClick = { addExerciseFor = null }) { Text("Cancel") } },
+        )
+    }
+
+    val editing = editSet
+    if (editing != null) {
+        val (exerciseId, set) = editing
+        var weight by remember { mutableStateOf(set.weight) }
+        var reps by remember { mutableStateOf(set.reps) }
+        var note by remember { mutableStateOf(set.note) }
+        AlertDialog(
+            onDismissRequest = { editSet = null },
+            title = { Text(set.label.ifBlank { "Set" }) },
+            text = {
+                Column {
+                    OutlinedTextField(
+                        value = weight,
+                        onValueChange = { weight = it },
+                        label = { Text("Weight") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = reps,
+                        onValueChange = { reps = it },
+                        label = { Text("Reps") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = note,
+                        onValueChange = { note = it },
+                        label = { Text("Note") },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    vm.updateSet(exerciseId, set.copy(weight = weight.trim(), reps = reps.trim(), note = note.trim()))
+                    editSet = null
+                }) { Text("Save") }
+            },
+            dismissButton = { TextButton(onClick = { editSet = null }) { Text("Cancel") } },
+        )
+    }
+}
+
+@Composable
+private fun DayHeader(day: WorkoutDay, onAddExercise: () -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Text(
+            day.title,
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.Bold,
+            color = MaterialTheme.colorScheme.primary,
+        )
+        TextButton(onClick = onAddExercise) { Text("Add exercise") }
+    }
+}
+
+@Composable
+private fun ExerciseCard(
+    exercise: com.starreacher.app.data.Exercise,
+    onToggleSet: (String) -> Unit,
+    onEditSet: (SetEntry) -> Unit,
+    onDelete: () -> Unit,
+) {
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(12.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        exercise.name.ifBlank { "Exercise" },
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    val meta = listOfNotNull(
+                        exercise.scheme.takeIf { it.isNotBlank() },
+                        exercise.rest.takeIf { it.isNotBlank() }?.let { "Rest $it" },
+                    ).joinToString(" · ")
+                    if (meta.isNotBlank()) {
+                        Text(
+                            meta,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    if (exercise.notes.isNotBlank()) {
+                        Text(
+                            exercise.notes,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+                IconButton(onClick = onDelete) {
+                    Icon(Icons.Default.Close, contentDescription = "Remove exercise")
+                }
+            }
+            Spacer(Modifier.height(4.dp))
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.3f))
+            Spacer(Modifier.height(4.dp))
+            exercise.sets.forEach { set ->
+                Row(
+                    modifier = Modifier.fillMaxWidth().clickable { onEditSet(set) },
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Checkbox(checked = set.done, onCheckedChange = { onToggleSet(set.id) })
+                    Column(Modifier.weight(1f).padding(vertical = 2.dp)) {
+                        val parts = listOfNotNull(
+                            set.label.takeIf { it.isNotBlank() },
+                            set.weight.takeIf { it.isNotBlank() }?.let { "$it lbs" },
+                            set.reps.takeIf { it.isNotBlank() }?.let { "× $it" },
+                        )
+                        val main = if (parts.isEmpty()) "Tap to edit" else parts.joinToString(" ")
+                        Text(main, style = MaterialTheme.typography.bodyMedium)
+                        if (set.note.isNotBlank()) {
+                            Text(
+                                set.note,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SettingsScreen(vm: StarreacherViewModel, snackbar: SnackbarHostState) {
+    val settings by vm.settings.collectAsState()
+    val syncState by vm.syncState.collectAsState()
+    val lastSync by vm.lastSync.collectAsState()
+
+    var draft by remember(settings) { mutableStateOf(settings) }
+
+    Scaffold(
+        snackbarHost = { SnackbarHost(snackbar) },
+        topBar = {
+            TopAppBar(
+                title = { Text("Settings") },
+                navigationIcon = {
+                    IconButton(onClick = { vm.navigate(Screen.Programs) }) {
+                        Icon(Icons.Default.ArrowBack, contentDescription = "Back")
+                    }
+                },
+                actions = {
+                    IconButton(onClick = { vm.saveSettings(draft) }) {
+                        Icon(Icons.Default.Check, contentDescription = "Save")
+                    }
+                },
+            )
+        },
+    ) { padding ->
+        Column(
+            Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).padding(14.dp),
+        ) {
+            Text("Backup server", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.height(8.dp))
+
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(
+                    selected = !draft.isSmb,
+                    onClick = { draft = draft.copy(protocol = "FTP", port = if (draft.port == 445) 21 else draft.port) },
+                    label = { Text("FTP") },
+                )
+                FilterChip(
+                    selected = draft.isSmb,
+                    onClick = { draft = draft.copy(protocol = "SMB", port = if (draft.port == 21) 445 else draft.port) },
+                    label = { Text("SMB") },
+                )
+            }
+            Spacer(Modifier.height(8.dp))
+
+            OutlinedTextField(
+                value = draft.host,
+                onValueChange = { draft = draft.copy(host = it) },
+                label = { Text("Host") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Spacer(Modifier.height(8.dp))
+
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = draft.port.toString(),
+                    onValueChange = { draft = draft.copy(port = it.toIntOrNull() ?: draft.port) },
+                    label = { Text("Port") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.width(110.dp),
+                )
+                if (draft.isSmb) {
+                    OutlinedTextField(
+                        value = draft.share,
+                        onValueChange = { draft = draft.copy(share = it) },
+                        label = { Text("Share") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+
+            OutlinedTextField(
+                value = draft.remotePath,
+                onValueChange = { draft = draft.copy(remotePath = it) },
+                label = { Text("Remote path") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Spacer(Modifier.height(8.dp))
+
+            OutlinedTextField(
+                value = draft.username,
+                onValueChange = { draft = draft.copy(username = it) },
+                label = { Text("Username") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Spacer(Modifier.height(8.dp))
+
+            OutlinedTextField(
+                value = draft.password,
+                onValueChange = { draft = draft.copy(password = it) },
+                label = { Text("Password") },
+                singleLine = true,
+                visualTransformation = PasswordVisualTransformation(),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Spacer(Modifier.height(8.dp))
+
+            if (!draft.isSmb) {
+                SwitchRow("Passive mode", draft.passive) { draft = draft.copy(passive = it) }
+                SwitchRow("Use TLS (FTPS)", draft.useTls) { draft = draft.copy(useTls = it) }
+            }
+            SwitchRow("Auto backup", draft.autoSync) { draft = draft.copy(autoSync = it) }
+
+            OutlinedTextField(
+                value = draft.syncIntervalMinutes.toString(),
+                onValueChange = { draft = draft.copy(syncIntervalMinutes = it.toIntOrNull() ?: draft.syncIntervalMinutes) },
+                label = { Text("Sync interval (minutes)") },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Spacer(Modifier.height(8.dp))
+
+            Text(
+                "The device keeps its copy. Changes are backed up to the server, and if the server has a newer version of a file it is imported to the device. Passwords and AI keys are never uploaded.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(10.dp))
+
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = { vm.saveSettings(draft) }) { Text("Save") }
+                OutlinedButton(onClick = {
+                    vm.saveSettings(draft)
+                    vm.syncNow()
+                }) { Text("Save & sync now") }
+            }
+
+            Spacer(Modifier.height(10.dp))
+            val syncLine = buildString {
+                val last = syncState.lastSyncAt
+                if (last > 0) append("Last sync: ${formatTime(last)}") else append("Never synced")
+                val s = lastSync
+                if (s != null) append(" — ${if (s.ok) s.summary() else s.errors.first()}")
+                else if (syncState.lastMessage.isNotBlank()) append(" — ${syncState.lastMessage}")
+            }
+            Text(syncLine, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+
+            Spacer(Modifier.height(20.dp))
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.3f))
+            Spacer(Modifier.height(16.dp))
+
+            Text("AI coach", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.height(8.dp))
+
+            OutlinedTextField(
+                value = draft.aiBaseUrl,
+                onValueChange = { draft = draft.copy(aiBaseUrl = it) },
+                label = { Text("API base URL") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Spacer(Modifier.height(8.dp))
+            OutlinedTextField(
+                value = draft.aiModel,
+                onValueChange = { draft = draft.copy(aiModel = it) },
+                label = { Text("Model") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Spacer(Modifier.height(8.dp))
+            OutlinedTextField(
+                value = draft.aiApiKey,
+                onValueChange = { draft = draft.copy(aiApiKey = it) },
+                label = { Text("API key") },
+                singleLine = true,
+                visualTransformation = PasswordVisualTransformation(),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Spacer(Modifier.height(6.dp))
+            Text(
+                "Any OpenAI-compatible endpoint works (e.g. Venice.ai). The key stays on this device.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(24.dp))
+        }
+    }
+}
+
+@Composable
+private fun SwitchRow(label: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Text(label, style = MaterialTheme.typography.bodyMedium)
+        Switch(checked = checked, onCheckedChange = onChange)
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ChatScreen(vm: StarreacherViewModel, snackbar: SnackbarHostState) {
+    val chat by vm.chat.collectAsState()
+    val busy by vm.busy.collectAsState()
+    val programs by vm.programs.collectAsState()
+    val selectedId by vm.selectedProgramId.collectAsState()
+    var input by remember { mutableStateOf("") }
+
+
+    Scaffold(
+        snackbarHost = { SnackbarHost(snackbar) },
+        topBar = {
+            TopAppBar(
+                title = {
+                    Column {
+                        Text("AI coach")
+                        val selected = programs.firstOrNull { it.id == selectedId } ?: programs.firstOrNull()
+                        Text(
+                            if (selected != null) "Editing: ${selected.name}" else "No program selected",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                },
+                navigationIcon = {
+                    IconButton(onClick = { vm.navigate(Screen.Programs) }) {
+                        Icon(Icons.Default.ArrowBack, contentDescription = "Back")
+                    }
+                },
+                actions = {
+                    IconButton(onClick = { vm.clearChat() }) {
+                        Icon(Icons.Default.Delete, contentDescription = "Clear chat")
+                    }
+                },
+            )
+        },
+        bottomBar = {
+            Surface(color = MaterialTheme.colorScheme.surface) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    OutlinedTextField(
+                        value = input,
+                        onValueChange = { input = it },
+                        placeholder = { Text("Ask for changes…") },
+                        modifier = Modifier.weight(1f),
+                        maxLines = 4,
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    IconButton(
+                        enabled = busy == null && input.isNotBlank(),
+                        onClick = {
+                            val text = input.trim()
+                            input = ""
+                            vm.sendAgent(text)
+                        },
+                    ) {
+                        Icon(Icons.Default.Send, contentDescription = "Send")
+                    }
+                }
+            }
+        },
+    ) { padding ->
+        if (chat.isEmpty()) {
+            Column(
+                Modifier.fillMaxSize().padding(padding).padding(24.dp),
+                verticalArrangement = Arrangement.Center,
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Text("Ask the coach", style = MaterialTheme.typography.titleMedium)
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    "Try: \"Swap Romanian deadlifts for leg curls and drop front squat to 4×6\", or paste a markdown workout and ask me to import it.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        } else {
+            LazyColumn(
+                modifier = Modifier.fillMaxSize().padding(padding),
+                contentPadding = PaddingValues(12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                items(chat) { item ->
+                    val isUser = item.role == "user"
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = if (isUser) Arrangement.End else Arrangement.Start,
+                    ) {
+                        Surface(
+                            color = if (isUser) MaterialTheme.colorScheme.primaryContainer
+                            else MaterialTheme.colorScheme.surfaceVariant,
+                            shape = MaterialTheme.shapes.medium,
+                            modifier = Modifier.fillMaxWidth(0.9f),
+                        ) {
+                            Text(
+                                item.text,
+                                modifier = Modifier.padding(10.dp),
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun formatTime(millis: Long): String =
+    SimpleDateFormat("MMM d, HH:mm", Locale.getDefault()).format(Date(millis))
