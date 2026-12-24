@@ -21,6 +21,8 @@ data class AppSettings(
     val defaultRestSeconds: Int = 120,
     val transitionExtraSeconds: Int = 60,
     val autoAdvanceRest: Boolean = true,
+    val coachAdviceEnabled: Boolean = true,
+    val coachAdviceEverySessions: Int = 2,
 ) {
     val isSmb: Boolean get() = protocol.equals("SMB", ignoreCase = true)
 

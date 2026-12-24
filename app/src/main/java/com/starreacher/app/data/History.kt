@@ -24,6 +24,8 @@ data class HistoryEntry(
     val finishedAt: Long = 0L,
     val sets: List<HistorySet> = emptyList(),
     val skipped: List<String> = emptyList(),
+    val advice: String = "",
+    val advisedAt: Long = 0L,
 ) {
     val durationMs: Long get() = (finishedAt - startedAt).coerceAtLeast(0L)
     val totalReps: Int get() = sets.sumOf { HistoryCalc.parseReps(it.reps) }

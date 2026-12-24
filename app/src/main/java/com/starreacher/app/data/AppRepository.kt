@@ -1,6 +1,7 @@
 package com.starreacher.app.data
 
 import com.starreacher.app.ai.AgentHost
+import com.starreacher.app.ai.CoachAdvisor
 import com.starreacher.app.ai.AiClient
 import com.starreacher.app.ai.OpenAiClient
 import com.starreacher.app.ai.WorkoutAgent
@@ -82,6 +83,32 @@ class AppRepository(val store: WorkoutStore) : AgentHost {
     fun clearLastFinished() {
         _lastFinished.value = null
         lastFinishedSnapshot = null
+    }
+
+    /** Stores a coaching note on an existing history entry (and refreshes the summary if open). */
+    suspend fun saveAdvice(entryId: String, advice: String): HistoryEntry? {
+        val entry = store.history().firstOrNull { it.id == entryId } ?: return null
+        val updated = entry.copy(
+            advice = advice.trim(),
+            advisedAt = if (advice.isBlank()) 0L else System.currentTimeMillis(),
+        )
+        store.saveHistoryEntry(updated)
+        if (_lastFinished.value?.id == entryId) _lastFinished.value = updated
+        refreshHistory()
+        return updated
+    }
+
+    /** Earlier sessions to give the coach context, newest first, excluding [entry]. */
+    fun recentBefore(entry: HistoryEntry, max: Int = 3): List<HistoryEntry> =
+        _history.value
+            .filter { it.id != entry.id && it.finishedAt <= entry.finishedAt && it.sets.isNotEmpty() }
+            .sortedByDescending { it.finishedAt }
+            .take(max)
+
+    suspend fun programFor(entry: HistoryEntry): WorkoutProgram? {
+        val id = entry.programId.takeIf { it.isNotBlank() }
+        if (id != null) store.program(id)?.let { return it }
+        return _programs.value.firstOrNull()
     }
 
     suspend fun startSession(session: WorkoutSession) {
@@ -166,5 +193,14 @@ class AppRepository(val store: WorkoutStore) : AgentHost {
             model = settings.aiModel,
         )
         return WorkoutAgent(client, this)
+    }
+
+    fun newAdvisor(settings: AppSettings): CoachAdvisor {
+        val client: AiClient = OpenAiClient(
+            baseUrl = settings.aiBaseUrl,
+            apiKey = settings.aiApiKey,
+            model = settings.aiModel,
+        )
+        return CoachAdvisor(client)
     }
 }

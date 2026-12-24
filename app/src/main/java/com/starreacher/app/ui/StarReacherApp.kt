@@ -783,6 +783,26 @@ private fun SettingsScreen(vm: StarReacherViewModel, snackbar: SnackbarHostState
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            Spacer(Modifier.height(12.dp))
+            Text("Coach notes", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.height(4.dp))
+            SwitchRow("Suggest advice after sessions", draft.coachAdviceEnabled) {
+                draft = draft.copy(coachAdviceEnabled = it)
+            }
+            OutlinedTextField(
+                value = draft.coachAdviceEverySessions.toString(),
+                onValueChange = { draft = draft.copy(coachAdviceEverySessions = it.toIntOrNull() ?: draft.coachAdviceEverySessions) },
+                label = { Text("Coach advice every N sessions") },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                "After a workout finishes, the coach reviews that session and your recent history and leaves a short note. You can also ask for a note on any past session from History. Notes are stored with the session and sync with your backups.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
             Spacer(Modifier.height(24.dp))
         }
     }

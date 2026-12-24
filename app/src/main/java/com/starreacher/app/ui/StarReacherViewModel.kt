@@ -7,6 +7,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.starreacher.app.StarReacherApplication
 import com.starreacher.app.ai.AiMessage
+import com.starreacher.app.ai.CoachCadence
 import com.starreacher.app.data.AppRepository
 import com.starreacher.app.data.AppSettings
 import com.starreacher.app.data.HistoryEntry
@@ -36,6 +37,8 @@ sealed interface Screen {
 
 data class ChatItem(val role: String, val text: String)
 
+data class CoachError(val entryId: String, val message: String)
+
 class StarReacherViewModel(app: Application) : AndroidViewModel(app) {
     private val repo: AppRepository = (app as StarReacherApplication).repository
 
@@ -58,6 +61,13 @@ class StarReacherViewModel(app: Application) : AndroidViewModel(app) {
 
     private val _message = MutableStateFlow<String?>(null)
     val message: StateFlow<String?> = _message.asStateFlow()
+
+    /** Id of the history entry currently being advised (null when idle). */
+    private val _adviceBusy = MutableStateFlow<String?>(null)
+    val adviceBusy: StateFlow<String?> = _adviceBusy.asStateFlow()
+
+    private val _adviceError = MutableStateFlow<CoachError?>(null)
+    val adviceError: StateFlow<CoachError?> = _adviceError.asStateFlow()
 
     private val _chat = MutableStateFlow<List<ChatItem>>(emptyList())
     val chat: StateFlow<List<ChatItem>> = _chat.asStateFlow()
@@ -365,7 +375,47 @@ class StarReacherViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private suspend fun commitSession(next: WorkoutSession) {
-        if (next.isFinished) repo.finishSession(next) else repo.persistSession(next)
+        if (next.isFinished) {
+            val entry = repo.finishSession(next)
+            maybeAutoAdvice(entry)
+        } else {
+            repo.persistSession(next)
+        }
+    }
+
+    /** Asks the coach for a note on [entry] if the cadence says it is due and AI is configured. */
+    private fun maybeAutoAdvice(entry: HistoryEntry) {
+        val s = repo.settings.value
+        if (!s.coachAdviceEnabled || !s.isAiConfigured() || s.aiApiKey.isBlank()) return
+        if (CoachCadence.isDue(repo.history.value, s.coachAdviceEverySessions)) requestAdvice(entry)
+    }
+
+    /** Manual trigger: writes (or refreshes) the coach note for a history entry. */
+    fun requestAdvice(entry: HistoryEntry) {
+        if (_adviceBusy.value != null) return
+        val s = repo.settings.value
+        if (!s.isAiConfigured()) {
+            _message.value = "Configure the AI coach in Settings first"
+            return
+        }
+        _adviceBusy.value = entry.id
+        _adviceError.value = null
+        viewModelScope.launch {
+            try {
+                val advisor = repo.newAdvisor(s)
+                val text = advisor.advise(entry, repo.recentBefore(entry), repo.programFor(entry))
+                repo.saveAdvice(entry.id, text)
+                _message.value = "Coach note saved"
+            } catch (e: Exception) {
+                _adviceError.value = CoachError(entry.id, e.message ?: "Coach request failed")
+            } finally {
+                _adviceBusy.value = null
+            }
+        }
+    }
+
+    fun clearAdviceError() {
+        _adviceError.value = null
     }
 
     fun completeSet() {

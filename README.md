@@ -57,6 +57,26 @@ Extras that come with it:
 History (`history/*.json`) and the active session are included in backup sync, so sessions recorded
 on another device merge in on the next sync like programs do.
 
+## Coach notes
+
+When a session is finished, the AI coach can review it and leave a short note with concrete
+feedback for the next workout (what to load, what to push, what to fix).
+
+- **Automatic cadence** — by default a note is written after every 2nd finished session
+  (Settings → *Coach advice every N sessions*). Set it to 1 for a note after every workout, or turn
+  it off with the *Suggest advice after sessions* switch.
+- **On demand** — every session in History (expand it) and the finish summary have an *Ask the
+  coach* / *Refresh* button. Notes can be regenerated at any time.
+- **Context sent to the model** — the finished session's sets in order (weight×reps, PR flags,
+  notes), totals, skipped exercises, the planned day from the program, and up to 3 earlier sessions.
+  The system prompt forbids inventing numbers; the coach is told to stay within ~110 words and 2–4
+  bullets.
+- **Storage** — the note lives on the history entry (`advice`, `advisedAt` in `history/<id>.json`),
+  so it shows up in the workout summary, in History, and syncs with your backups like everything else.
+- **Failures** — if the request fails (missing key, network, API error), the error is shown on the
+  card with a *Try again* button; nothing is written to history.
+- Notes are computed on the same OpenAI-compatible endpoint configured in Settings → **AI coach**.
+
 ## Sync model
 
 Each sync compares three hashes per file: local content, remote content, and the hash recorded at the end of the previous sync (stored in `sync_state.json` on the device).

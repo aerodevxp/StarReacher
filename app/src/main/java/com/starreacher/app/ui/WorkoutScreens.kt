@@ -25,6 +25,7 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -481,6 +482,8 @@ private fun UpcomingRow(item: UpcomingSet) {
 @Composable
 private fun SummaryBody(vm: StarReacherViewModel, entry: HistoryEntry, modifier: Modifier) {
     val groups = entry.sets.groupBy { it.exerciseName }
+    val adviceBusy by vm.adviceBusy.collectAsState()
+    val adviceError by vm.adviceError.collectAsState()
     LazyColumn(
         modifier = modifier,
         contentPadding = PaddingValues(12.dp),
@@ -565,6 +568,15 @@ private fun SummaryBody(vm: StarReacherViewModel, entry: HistoryEntry, modifier:
             }
         }
 
+        item(key = "coach") {
+            CoachNoteCard(
+                entry = entry,
+                busyId = adviceBusy,
+                error = adviceError?.takeIf { it.entryId == entry.id }?.message,
+                onRequest = { vm.requestAdvice(entry) },
+            )
+        }
+
         item(key = "buttons") {
             Column {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -601,6 +613,74 @@ private fun StatRow(label: String, value: String) {
     ) {
         Text(label, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Text(value, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+    }
+}
+
+/** Shows the coach's note for a session, with ask/refresh actions and a loading/error state. */
+@Composable
+private fun CoachNoteCard(
+    entry: HistoryEntry,
+    busyId: String?,
+    error: String?,
+    onRequest: () -> Unit,
+) {
+    val busy = busyId == entry.id
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(14.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    "Coach's note",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+                if (entry.advice.isNotBlank() && !busy && busyId == null) {
+                    TextButton(onClick = onRequest) { Text("Refresh") }
+                }
+            }
+            when {
+                busy -> Row(verticalAlignment = Alignment.CenterVertically) {
+                    CircularProgressIndicator(
+                        Modifier.height(16.dp).width(16.dp),
+                        strokeWidth = 2.dp,
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    Text("Reviewing your session…", style = MaterialTheme.typography.bodyMedium)
+                }
+                entry.advice.isNotBlank() -> Text(
+                    entry.advice,
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                error != null -> {
+                    Text(
+                        "Couldn't get a note: $error",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    OutlinedButton(
+                        onClick = onRequest,
+                        enabled = busyId == null,
+                    ) { Text("Try again") }
+                }
+                else -> {
+                    Text(
+                        "Ask the coach for feedback on this session based on your recent workouts.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    OutlinedButton(
+                        onClick = onRequest,
+                        enabled = busyId == null,
+                    ) { Text("Ask the coach") }
+                }
+            }
+        }
     }
 }
 
@@ -646,6 +726,8 @@ fun ResumeCard(session: WorkoutSession, onResume: () -> Unit) {
 @Composable
 fun HistoryScreen(vm: StarReacherViewModel, snackbar: SnackbarHostState) {
     val history by vm.history.collectAsState()
+    val adviceBusy by vm.adviceBusy.collectAsState()
+    val adviceError by vm.adviceError.collectAsState()
     var expanded by remember { mutableStateOf<String?>(null) }
 
     Scaffold(
@@ -686,8 +768,11 @@ fun HistoryScreen(vm: StarReacherViewModel, snackbar: SnackbarHostState) {
                     HistoryCard(
                         entry = entry,
                         expanded = expanded == entry.id,
+                        adviceBusy = adviceBusy,
+                        adviceError = adviceError?.takeIf { it.entryId == entry.id }?.message,
                         onToggle = { expanded = if (expanded == entry.id) null else entry.id },
                         onDelete = { vm.deleteHistory(entry.id) },
+                        onAskAdvice = { vm.requestAdvice(entry) },
                     )
                 }
             }
@@ -699,8 +784,11 @@ fun HistoryScreen(vm: StarReacherViewModel, snackbar: SnackbarHostState) {
 private fun HistoryCard(
     entry: HistoryEntry,
     expanded: Boolean,
+    adviceBusy: String?,
+    adviceError: String?,
     onToggle: () -> Unit,
     onDelete: () -> Unit,
+    onAskAdvice: () -> Unit,
 ) {
     Card(Modifier.fillMaxWidth().clickable { onToggle() }) {
         Column(Modifier.padding(14.dp)) {
@@ -750,6 +838,14 @@ private fun HistoryCard(
                     fontWeight = FontWeight.SemiBold,
                 )
             }
+            if (entry.advice.isNotBlank()) {
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "Coach's note",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.secondary,
+                )
+            }
 
             if (expanded) {
                 Spacer(Modifier.height(8.dp))
@@ -791,6 +887,13 @@ private fun HistoryCard(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
+                Spacer(Modifier.height(10.dp))
+                CoachNoteCard(
+                    entry = entry,
+                    busyId = adviceBusy,
+                    error = adviceError,
+                    onRequest = onAskAdvice,
+                )
             }
         }
     }
