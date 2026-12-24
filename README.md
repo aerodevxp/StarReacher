@@ -1,4 +1,6 @@
-# Starreacher
+# Star Reacher
+
+*Reach for the stars — an Android workout app for tracking ambitious, progressive training.*
 
 An Android workout app with:
 

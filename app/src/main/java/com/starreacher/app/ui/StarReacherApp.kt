@@ -63,6 +63,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -78,7 +79,7 @@ import java.util.Date
 import java.util.Locale
 
 @Composable
-fun StarreacherApp(vm: StarreacherViewModel) {
+fun StarReacherApp(vm: StarReacherViewModel) {
     val screen by vm.screen.collectAsState()
     val message by vm.message.collectAsState()
     val busy by vm.busy.collectAsState()
@@ -93,6 +94,7 @@ fun StarreacherApp(vm: StarreacherViewModel) {
     }
 
     Box(Modifier.fillMaxSize()) {
+        StarryBackground()
         when (val s = screen) {
             Screen.Programs -> ProgramsScreen(vm, snackbar)
             is Screen.Detail -> DetailScreen(vm, s.id, snackbar)
@@ -120,15 +122,16 @@ fun StarreacherApp(vm: StarreacherViewModel) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ProgramsScreen(vm: StarreacherViewModel, snackbar: SnackbarHostState) {
+private fun ProgramsScreen(vm: StarReacherViewModel, snackbar: SnackbarHostState) {
     val programs by vm.programs.collectAsState()
     var showNew by remember { mutableStateOf(false) }
 
     Scaffold(
+        containerColor = Color.Transparent,
         snackbarHost = { SnackbarHost(snackbar) },
         topBar = {
             TopAppBar(
-                title = { Text("Starreacher") },
+                title = { Text("Star Reacher") },
                 actions = {
                     IconButton(onClick = { vm.syncNow() }) {
                         Icon(Icons.Default.Refresh, contentDescription = "Sync now")
@@ -272,7 +275,7 @@ private fun NewProgramDialog(onDismiss: () -> Unit, onCreate: (String, String) -
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun DetailScreen(vm: StarreacherViewModel, id: String, snackbar: SnackbarHostState) {
+private fun DetailScreen(vm: StarReacherViewModel, id: String, snackbar: SnackbarHostState) {
     val program by vm.openProgram.collectAsState()
     var menuOpen by remember { mutableStateOf(false) }
     var renameOpen by remember { mutableStateOf(false) }
@@ -281,6 +284,7 @@ private fun DetailScreen(vm: StarreacherViewModel, id: String, snackbar: Snackba
 
     val p = program
     Scaffold(
+        containerColor = Color.Transparent,
         snackbarHost = { SnackbarHost(snackbar) },
         topBar = {
             TopAppBar(
@@ -540,7 +544,7 @@ private fun ExerciseCard(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun SettingsScreen(vm: StarreacherViewModel, snackbar: SnackbarHostState) {
+private fun SettingsScreen(vm: StarReacherViewModel, snackbar: SnackbarHostState) {
     val settings by vm.settings.collectAsState()
     val syncState by vm.syncState.collectAsState()
     val lastSync by vm.lastSync.collectAsState()
@@ -548,6 +552,7 @@ private fun SettingsScreen(vm: StarreacherViewModel, snackbar: SnackbarHostState
     var draft by remember(settings) { mutableStateOf(settings) }
 
     Scaffold(
+        containerColor = Color.Transparent,
         snackbarHost = { SnackbarHost(snackbar) },
         topBar = {
             TopAppBar(
@@ -740,7 +745,7 @@ private fun SwitchRow(label: String, checked: Boolean, onChange: (Boolean) -> Un
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ChatScreen(vm: StarreacherViewModel, snackbar: SnackbarHostState) {
+private fun ChatScreen(vm: StarReacherViewModel, snackbar: SnackbarHostState) {
     val chat by vm.chat.collectAsState()
     val busy by vm.busy.collectAsState()
     val programs by vm.programs.collectAsState()
@@ -749,6 +754,7 @@ private fun ChatScreen(vm: StarreacherViewModel, snackbar: SnackbarHostState) {
 
 
     Scaffold(
+        containerColor = Color.Transparent,
         snackbarHost = { SnackbarHost(snackbar) },
         topBar = {
             TopAppBar(

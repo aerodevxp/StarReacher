@@ -210,7 +210,7 @@ class WorkoutAgent(
         }
 
         return buildString {
-            appendLine("You are the Starreacher training assistant inside an Android workout app.")
+            appendLine("You are the StarReacher training assistant inside an Android workout app.")
             appendLine("You help the user review, adjust and expand their strength training programs.")
             appendLine()
             appendLine("How to act:")

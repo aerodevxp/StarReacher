@@ -3,7 +3,7 @@ package com.starreacher.app.ui
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import com.starreacher.app.StarreacherApplication
+import com.starreacher.app.StarReacherApplication
 import com.starreacher.app.ai.AiMessage
 import com.starreacher.app.data.AppRepository
 import com.starreacher.app.data.AppSettings
@@ -28,8 +28,8 @@ sealed interface Screen {
 
 data class ChatItem(val role: String, val text: String)
 
-class StarreacherViewModel(app: Application) : AndroidViewModel(app) {
-    private val repo: AppRepository = (app as StarreacherApplication).repository
+class StarReacherViewModel(app: Application) : AndroidViewModel(app) {
+    private val repo: AppRepository = (app as StarReacherApplication).repository
 
     val programs: StateFlow<List<WorkoutProgram>> = repo.programs
     val settings: StateFlow<AppSettings> = repo.settings

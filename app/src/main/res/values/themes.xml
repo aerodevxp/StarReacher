@@ -1,7 +1,7 @@
 <resources>
-    <style name="Theme.Starreacher" parent="android:Theme.Material.NoActionBar">
-        <item name="android:windowBackground">#0F1418</item>
-        <item name="android:statusBarColor">#0F1418</item>
-        <item name="android:navigationBarColor">#0F1418</item>
+    <style name="Theme.StarReacher" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#080C16</item>
+        <item name="android:statusBarColor">#080C16</item>
+        <item name="android:navigationBarColor">#080C16</item>
     </style>
 </resources>
