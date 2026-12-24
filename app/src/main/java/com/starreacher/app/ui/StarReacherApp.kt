@@ -3,6 +3,7 @@ package com.starreacher.app.ui
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -33,6 +34,7 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Send
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
@@ -72,7 +74,9 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.starreacher.app.BuildConfig
 import com.starreacher.app.data.AppSettings
+import com.starreacher.app.update.Updater
 import com.starreacher.app.data.SetEntry
 import com.starreacher.app.data.WorkoutDay
 import com.starreacher.app.data.WorkoutProgram
@@ -93,6 +97,44 @@ fun StarReacherApp(vm: StarReacherViewModel) {
             snackbar.showSnackbar(m)
             vm.clearMessage()
         }
+    }
+
+    val pendingDeletions by vm.pendingDeletions.collectAsState()
+    if (pendingDeletions.isNotEmpty()) {
+        AlertDialog(
+            onDismissRequest = { vm.dismissPendingDeletions() },
+            title = { Text("Delete from the server?") },
+            text = {
+                Column {
+                    Text(
+                        "These were deleted on this device but are still on the backup server. " +
+                            "Remove them?",
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    pendingDeletions.take(8).forEach { name ->
+                        Text(
+                            "• $name",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    if (pendingDeletions.size > 8) {
+                        Text(
+                            "…and ${pendingDeletions.size - 8} more",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { vm.confirmPendingDeletions() }) { Text("Delete") }
+            },
+            dismissButton = {
+                TextButton(onClick = { vm.dismissPendingDeletions() }) { Text("Not now") }
+            },
+        )
     }
 
     Box(Modifier.fillMaxSize()) {
@@ -134,6 +176,7 @@ private fun ProgramsScreen(vm: StarReacherViewModel, snackbar: SnackbarHostState
 
     Scaffold(
         containerColor = Color.Transparent,
+        contentColor = MaterialTheme.colorScheme.onBackground,
         snackbarHost = { SnackbarHost(snackbar) },
         topBar = {
             TopAppBar(
@@ -171,7 +214,7 @@ private fun ProgramsScreen(vm: StarReacherViewModel, snackbar: SnackbarHostState
                     ResumeCard(session = active, onResume = { vm.resumeWorkout() })
                     Spacer(Modifier.height(16.dp))
                 }
-                Text("No workouts yet", style = MaterialTheme.typography.titleMedium)
+                Text("No workouts yet", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onBackground)
                 Spacer(Modifier.height(8.dp))
                 Text(
                     "Create one, or paste one of your markdown workout notes to import it.",
@@ -310,8 +353,10 @@ private fun DetailScreen(vm: StarReacherViewModel, id: String, snackbar: Snackba
     var editSet by remember { mutableStateOf<Pair<String, SetEntry>?>(null) }
 
     val p = program
+    var selectedDayId by remember(p?.id) { mutableStateOf<String?>(null) }
     Scaffold(
         containerColor = Color.Transparent,
+        contentColor = MaterialTheme.colorScheme.onBackground,
         snackbarHost = { SnackbarHost(snackbar) },
         topBar = {
             TopAppBar(
@@ -390,23 +435,49 @@ private fun DetailScreen(vm: StarReacherViewModel, id: String, snackbar: Snackba
                         }
                     }
                 }
-                p.days.forEach { day ->
-                    item(key = "day-${day.id}") {
+                val days = p.days
+                val activeDayId = selectedDayId?.takeIf { id -> days.any { it.id == id } }
+                    ?: days.firstOrNull()?.id
+                if (days.size > 1) {
+                    item(key = "day-chips") {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            days.forEach { day ->
+                                FilterChip(
+                                    selected = day.id == activeDayId,
+                                    onClick = { selectedDayId = day.id },
+                                    label = {
+                                        Text(
+                                            day.title.ifBlank { "Day" },
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
+                val activeDay = days.firstOrNull { it.id == activeDayId }
+                if (activeDay != null) {
+                    item(key = "day-${activeDay.id}") {
                         DayHeader(
-                            day = day,
-                            onStart = { vm.startWorkout(p.id, day.id) },
-                            onAddExercise = { addExerciseFor = day.id },
+                            day = activeDay,
+                            onStart = { vm.startWorkout(p.id, activeDay.id) },
+                            onAddExercise = { addExerciseFor = activeDay.id },
                         )
                     }
-                    items(day.exercises, key = { it.id }) { exercise ->
+                    items(activeDay.exercises, key = { it.id }) { exercise ->
                         ExerciseCard(
                             exercise = exercise,
                             onToggleSet = { setId -> vm.toggleSet(exercise.id, setId) },
                             onEditSet = { set -> editSet = exercise.id to set },
-                            onDelete = { vm.removeExercise(day.id, exercise.id) },
+                            onDelete = { vm.removeExercise(activeDay.id, exercise.id) },
                         )
                     }
-                    item(key = "space-${day.id}") { Spacer(Modifier.height(4.dp)) }
+                    item(key = "space-${activeDay.id}") { Spacer(Modifier.height(4.dp)) }
                 }
                 item(key = "add-day") {
                     OutlinedButton(
@@ -623,11 +694,15 @@ private fun SettingsScreen(vm: StarReacherViewModel, snackbar: SnackbarHostState
     val settings by vm.settings.collectAsState()
     val syncState by vm.syncState.collectAsState()
     val lastSync by vm.lastSync.collectAsState()
+    val updateInfo by vm.updateInfo.collectAsState()
+    val updateBusy by vm.updateBusy.collectAsState()
+    val updateStatus by vm.updateStatus.collectAsState()
 
     var draft by remember(settings) { mutableStateOf(settings) }
 
     Scaffold(
         containerColor = Color.Transparent,
+        contentColor = MaterialTheme.colorScheme.onBackground,
         snackbarHost = { SnackbarHost(snackbar) },
         topBar = {
             TopAppBar(
@@ -728,6 +803,9 @@ private fun SettingsScreen(vm: StarReacherViewModel, snackbar: SnackbarHostState
                 SwitchRow("Use TLS (FTPS)", draft.useTls) { draft = draft.copy(useTls = it) }
             }
             SwitchRow("Auto backup", draft.autoSync) { draft = draft.copy(autoSync = it) }
+            SwitchRow("Ask before deleting from the server", draft.confirmRemoteDeletions) {
+                draft = draft.copy(confirmRemoteDeletions = it)
+            }
 
             OutlinedTextField(
                 value = draft.syncIntervalMinutes.toString(),
@@ -767,6 +845,18 @@ private fun SettingsScreen(vm: StarReacherViewModel, snackbar: SnackbarHostState
             )
             SwitchRow("Continue automatically when rest ends", draft.autoAdvanceRest) {
                 draft = draft.copy(autoAdvanceRest = it)
+            }
+            SwitchRow("Rest timer notification", draft.restNotificationEnabled) {
+                draft = draft.copy(restNotificationEnabled = it)
+            }
+            SwitchRow("Sound when rest ends", draft.restSoundEnabled) {
+                draft = draft.copy(restSoundEnabled = it)
+            }
+            SwitchRow("Checkpoint sound when a set is done", draft.setSoundEnabled) {
+                draft = draft.copy(setSoundEnabled = it)
+            }
+            SwitchRow("Announcer when a workout ends", draft.finishSoundEnabled) {
+                draft = draft.copy(finishSoundEnabled = it)
             }
             Spacer(Modifier.height(16.dp))
 
@@ -909,6 +999,48 @@ private fun SettingsScreen(vm: StarReacherViewModel, snackbar: SnackbarHostState
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+
+            Spacer(Modifier.height(20.dp))
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.3f))
+            Spacer(Modifier.height(16.dp))
+
+            Text("Updates", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.height(4.dp))
+            Text(
+                "Version ${BuildConfig.VERSION_NAME}. Releases are read from github.com/${Updater.REPO}.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(8.dp))
+            val info = updateInfo
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(
+                    onClick = { vm.checkForUpdate() },
+                    enabled = !updateBusy,
+                ) { Text(if (updateBusy) "Checking…" else "Check for updates") }
+                if (info != null) {
+                    Button(
+                        onClick = { vm.downloadAndInstallUpdate() },
+                        enabled = !updateBusy,
+                    ) { Text("Install ${info.version}") }
+                }
+            }
+            if (updateStatus.isNotBlank()) {
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    updateStatus,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            if (info != null && info.notes.isNotBlank()) {
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    info.notes.take(600),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
             Spacer(Modifier.height(24.dp))
         }
     }
@@ -938,6 +1070,7 @@ private fun ChatScreen(vm: StarReacherViewModel, snackbar: SnackbarHostState) {
 
     Scaffold(
         containerColor = Color.Transparent,
+        contentColor = MaterialTheme.colorScheme.onBackground,
         snackbarHost = { SnackbarHost(snackbar) },
         topBar = {
             TopAppBar(

@@ -14,14 +14,18 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.ByteArrayInputStream
 import java.nio.file.Files
+import java.time.Instant
+import java.util.zip.ZipInputStream
 
 class FakeRemote : RemoteStorage {
     val files = mutableMapOf<String, ByteArray>()
     val modified = mutableMapOf<String, Long>()
 
     override suspend fun list(): List<RemoteEntry> =
-        files.map { (name, bytes) -> RemoteEntry(name, bytes.size.toLong(), modified[name] ?: 0L) }
+        files.filterKeys { !it.startsWith(SyncEngine.BACKUPS_DIR) }
+            .map { (name, bytes) -> RemoteEntry(name, bytes.size.toLong(), modified[name] ?: 0L) }
 
     override suspend fun read(name: String): ByteArray? = files[name]
 
@@ -29,6 +33,14 @@ class FakeRemote : RemoteStorage {
         files[name] = bytes
         modified[name] = System.currentTimeMillis()
     }
+
+    override suspend fun delete(name: String): Boolean {
+        modified.remove(name)
+        return files.remove(name) != null
+    }
+
+    override suspend fun listBackups(): List<String> =
+        files.keys.filter { it.startsWith(SyncEngine.BACKUPS_DIR) }.sorted()
 }
 
 class SyncEngineTest {
@@ -177,6 +189,104 @@ class SyncEngineTest {
         assertEquals("new.example.org", local.host)
         assertEquals("secret", local.password)
         assertEquals("key123", local.aiApiKey)
+    }
+
+    @Test
+    fun localDeletionRemovesTheBackupCopyAndKeepsAWeeklyArchive() = runTest {
+        val store = tempStore()
+        store.saveSettings(settings())
+        val saved = store.saveProgram(program("Push Day"))
+        val remote = FakeRemote()
+        val engine = SyncEngine(store) { remote }
+        engine.sync(settings())
+
+        val name = "workouts/${saved.id}.json"
+        assertTrue(remote.files.containsKey(name))
+        val backups = remote.files.keys.filter { it.startsWith(SyncEngine.BACKUPS_DIR) }.sorted()
+        assertEquals(1, backups.size)
+
+        store.deleteProgram(saved.id)
+        val result = engine.sync(settings())
+
+        assertTrue(result.ok)
+        assertEquals(listOf(name), result.deleted)
+        assertFalse(remote.files.containsKey(name))
+
+        // The weekly archive still holds the deleted program.
+        ZipInputStream(ByteArrayInputStream(remote.files[backups[0]]!!)).use { zip ->
+            val entries = generateSequence { zip.nextEntry }.map { it.name }.toList()
+            assertTrue(entries.contains(name))
+            assertTrue(entries.contains("settings.json"))
+        }
+    }
+
+    @Test
+    fun remoteEditBeatsALocalDeletion() = runTest {
+        val store = tempStore()
+        store.saveSettings(settings())
+        val saved = store.saveProgram(program("Push Day"))
+        val remote = FakeRemote()
+        val engine = SyncEngine(store) { remote }
+        engine.sync(settings())
+
+        val name = "workouts/${saved.id}.json"
+        store.deleteProgram(saved.id)
+        remote.files[name] = AppJson.encodeToString(
+            WorkoutProgram.serializer(), saved.copy(name = "Edited Elsewhere")
+        ).toByteArray()
+        remote.modified[name] = System.currentTimeMillis() + 60_000
+
+        val result = engine.sync(settings())
+        assertTrue(result.ok)
+        assertEquals(listOf(name), result.downloaded)
+        assertEquals("Edited Elsewhere", store.program(saved.id)?.name)
+    }
+
+    @Test
+    fun deletionCanBeDeferredForConfirmation() = runTest {
+        val store = tempStore()
+        store.saveSettings(settings())
+        val saved = store.saveProgram(program("Push Day"))
+        val remote = FakeRemote()
+        val engine = SyncEngine(store) { remote }
+        engine.sync(settings())
+
+        val name = "workouts/${saved.id}.json"
+        store.deleteProgram(saved.id)
+        val deferred = engine.sync(settings(), propagateDeletions = false)
+        assertTrue(deferred.ok)
+        assertTrue(deferred.deleted.isEmpty())
+        assertEquals(listOf(name), deferred.skippedDeletions)
+        assertTrue(remote.files.containsKey(name))
+
+        // The pending list surfaces it, and approving removes it for real.
+        assertEquals(listOf(name), engine.pendingDeletions(settings()))
+        val approved = engine.sync(settings(), propagateDeletions = true)
+        assertEquals(listOf(name), approved.deleted)
+        assertFalse(remote.files.containsKey(name))
+    }
+
+    @Test
+    fun weeklyBackupsKeepOnlyTheNewestThree() = runTest {
+        val store = tempStore()
+        store.saveSettings(settings())
+        store.saveProgram(program("Push Day"))
+        val remote = FakeRemote()
+        var now = Instant.parse("2026-01-05T12:00:00Z").toEpochMilli()
+        val engine = SyncEngine(store, { now }, { remote })
+
+        repeat(4) {
+            assertTrue(engine.sync(settings()).ok)
+            now += 7L * 24 * 60 * 60 * 1000
+        }
+
+        val backups = remote.files.keys.filter { it.startsWith(SyncEngine.BACKUPS_DIR) }.sorted()
+        assertEquals(3, backups.size)
+        assertTrue(backups.all { it.endsWith(".zip") })
+
+        // A second sync in the same week does not add a fourth archive.
+        assertTrue(engine.sync(settings()).ok)
+        assertEquals(3, remote.files.keys.count { it.startsWith(SyncEngine.BACKUPS_DIR) })
     }
 
     @Test

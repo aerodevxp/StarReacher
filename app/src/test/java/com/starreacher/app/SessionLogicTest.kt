@@ -8,6 +8,7 @@ import com.starreacher.app.data.HistorySet
 import com.starreacher.app.data.RestTimes
 import com.starreacher.app.data.SessionPhase
 import com.starreacher.app.data.SetEntry
+import com.starreacher.app.data.SkipReason
 import com.starreacher.app.data.WorkoutDay
 import com.starreacher.app.data.WorkoutProgram
 import com.starreacher.app.data.createSession
@@ -291,6 +292,87 @@ class WorkoutSessionTest {
         assertEquals(1, ended.completedSets)
         // Finishing an already finished session is a no-op.
         assertEquals(ended, ended.forceFinish(30_000L))
+    }
+
+    @Test
+    fun jumpToSetMovesAndReopensPastSets() {
+        val s = session()
+        val done = s.completeCurrentSet(10_000L, "275", "8", 0L).skipRest()
+        val ahead = done.jumpToSet(1, 0, reopen = false)
+        assertEquals(SessionPhase.WORKING, ahead.phase)
+        assertEquals(1, ahead.exerciseIndex)
+        assertEquals(0, ahead.setIndex)
+        assertEquals("Leg Curls", ahead.currentExercise!!.name)
+
+        val back = ahead.jumpToSet(0, 0, reopen = true)
+        assertEquals(0, back.exerciseIndex)
+        assertEquals(0, back.setIndex)
+        assertFalse(back.exercises[0].sets[0].completed)
+        assertEquals(0, back.completedSets)
+    }
+
+    @Test
+    fun editingNotesPersistsOnTheSession() {
+        val s = session()
+        val exId = s.exercises[0].id
+        val set = s.exercises[0].sets[0]
+        val withExNote = s.updateExerciseNotes(exId, "keep elbows tucked")
+        assertEquals("keep elbows tucked", withExNote.exercises[0].notes)
+        val withSetNote = withExNote.updateSet(exId, set.copy(note = "felt easy"))
+        assertEquals("felt easy", withSetNote.exercises[0].sets[0].note)
+    }
+
+    @Test
+    fun completingAfterJumpingAheadMovesForwardNotBack() {
+        val s = session()
+        val jumped = s.jumpToSet(0, 1, reopen = false)
+        val done = jumped.completeCurrentSet(10_000L, "275", "8", 0L)
+        assertEquals(1, done.exerciseIndex)
+        assertEquals("Leg Curls", done.currentExercise!!.name)
+    }
+
+    @Test
+    fun skipExerciseRecordsReasonAndNote() {
+        val s = session()
+        val skipped = s.skipExercise(5_000L, SkipReason.NOT_TODAY, "shoulder is sore")
+        assertEquals(1, skipped.skipRecords.size)
+        val rec = skipped.skipRecords.first()
+        assertEquals("Front Squat", rec.exerciseName)
+        assertEquals(SkipReason.NOT_TODAY, rec.reason)
+        assertEquals("shoulder is sore", rec.note)
+        assertEquals(5_000L, rec.at)
+
+        // Machine occupied needs no note.
+        val second = skipped.skipExercise(6_000L, SkipReason.MACHINE_OCCUPIED, "")
+        assertEquals(2, second.skipRecords.size)
+        assertEquals(SkipReason.MACHINE_OCCUPIED, second.skipRecords.last().reason)
+        assertEquals("", second.skipRecords.last().note)
+    }
+
+    @Test
+    fun finishedHistoryEntryKeepsSkipRecords() {
+        val s = session().skipExercise(5_000L, SkipReason.NOT_TODAY, "traveling")
+        val entry = HistoryCalc.historyEntryFor(s, emptyList())
+        assertEquals(listOf("Front Squat"), entry.skipped)
+        assertEquals(1, entry.skipRecords.size)
+        assertEquals("traveling", entry.skipRecords.first().note)
+        assertEquals(SkipReason.NOT_TODAY, entry.skipRecords.first().reason)
+    }
+
+    @Test
+    fun moveExerciseReordersWithoutLosingTheCurrentSet() {
+        val s = session()
+        val resting = s.completeCurrentSet(10_000L, "275", "8", 60_000L)
+        val moved = resting.moveExercise(1, 0)
+        assertEquals(listOf("Leg Curls", "Front Squat"), moved.exercises.map { it.name })
+        // Still on the same exercise and set, just at a new index.
+        assertEquals("Front Squat", moved.currentExercise!!.name)
+        assertEquals(1, moved.exerciseIndex)
+        assertEquals(1, moved.setIndex)
+        assertEquals(1, moved.completedSets)
+        // Out-of-range moves are ignored.
+        assertEquals(moved, moved.moveExercise(0, 9))
+        assertEquals(moved, moved.moveExercise(1, 1))
     }
 
     @Test

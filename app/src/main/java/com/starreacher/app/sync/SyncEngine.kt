@@ -5,20 +5,33 @@ import com.starreacher.app.data.AppSettings
 import com.starreacher.app.data.WorkoutStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.time.Instant
+import java.time.ZoneId
+import java.time.temporal.WeekFields
+import java.util.Locale
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 
 data class SyncResult(
     val uploaded: List<String> = emptyList(),
     val downloaded: List<String> = emptyList(),
+    val deleted: List<String> = emptyList(),
     val unchanged: List<String> = emptyList(),
     val errors: List<String> = emptyList(),
+    /** Files deleted on this device whose remote copy was left alone this round. */
+    val skippedDeletions: List<String> = emptyList(),
 ) {
     val ok: Boolean get() = errors.isEmpty()
-    val didAnything: Boolean get() = uploaded.isNotEmpty() || downloaded.isNotEmpty()
+    val didAnything: Boolean
+        get() = uploaded.isNotEmpty() || downloaded.isNotEmpty() || deleted.isNotEmpty()
 
     fun summary(): String {
         val parts = mutableListOf<String>()
         if (uploaded.isNotEmpty()) parts += "backed up ${uploaded.size}"
+        if (deleted.isNotEmpty()) parts += "removed ${deleted.size}"
+        if (skippedDeletions.isNotEmpty()) parts += "${skippedDeletions.size} awaiting removal"
         if (downloaded.isNotEmpty()) parts += "pulled newer ${downloaded.size}"
         if (unchanged.isNotEmpty()) parts += "up to date ${unchanged.size}"
         if (errors.isNotEmpty()) parts += "${errors.size} failed"
@@ -38,6 +51,7 @@ data class SyncResult(
  */
 class SyncEngine(
     private val store: WorkoutStore,
+    private val clock: () -> Long = { System.currentTimeMillis() },
     private val remoteFactory: (AppSettings) -> RemoteStorage = { remoteFor(it) },
 ) {
     companion object {
@@ -46,19 +60,40 @@ class SyncEngine(
         const val HISTORY_DIR = "history/"
         const val PHOTOS_DIR = "photos/"
         const val ACTIVE_SESSION_FILE = "active_session.json"
+        const val BACKUPS_DIR = "backups/"
         private const val SETTINGS_REMOTE_NAME = "settings.json"
+        private const val BACKUP_PREFIX = "starreacher-"
+        private const val MAX_BACKUPS = 3
+
+        /** ISO week key such as "2026-W52"; one backup archive per week. */
+        fun isoWeekKey(millis: Long): String {
+            val date = Instant.ofEpochMilli(millis).atZone(ZoneId.systemDefault()).toLocalDate()
+            val year = date.get(WeekFields.ISO.weekBasedYear())
+            val week = date.get(WeekFields.ISO.weekOfWeekBasedYear())
+            return String.format(Locale.US, "%d-W%02d", year, week)
+        }
     }
 
-    suspend fun sync(settings: AppSettings): SyncResult = withContext(Dispatchers.IO) {
+    /**
+     * Runs a sync. When [propagateDeletions] is false, files deleted on this device are left on
+     * the remote (and reported in [SyncResult.skippedDeletions]) so the UI can ask first.
+     */
+    suspend fun sync(
+        settings: AppSettings,
+        propagateDeletions: Boolean = true,
+    ): SyncResult = withContext(Dispatchers.IO) {
         if (!settings.isRemoteConfigured()) {
             return@withContext SyncResult(errors = listOf("Remote host/path not configured"))
         }
         val state = store.syncState()
         val uploads = mutableListOf<String>()
         val downloads = mutableListOf<String>()
+        val deletions = mutableListOf<String>()
+        val skippedDeletions = mutableListOf<String>()
         val unchanged = mutableListOf<String>()
         val errors = mutableListOf<String>()
         val newHashes = state.fileHashes.toMutableMap()
+        var backupWeek = state.lastBackupWeek
 
         remoteFactory(settings).use { remote ->
             val remoteEntries = runCatching { remote.list() }
@@ -83,8 +118,19 @@ class SyncEngine(
                 errors = errors,
             ) { hash -> newHashes[SETTINGS_REMOTE_NAME] = hash }
 
-            // 2. workout programs and everything else.
-            val allNames = (localFiles.keys + remoteEntries.keys)
+            // 2. One backup per ISO week, taken before anything is uploaded or removed remotely.
+            val week = isoWeekKey(clock())
+            if (week != backupWeek && localFiles.isNotEmpty()) {
+                try {
+                    writeWeeklyBackup(remote, localFiles, settings)
+                    backupWeek = week
+                } catch (e: Exception) {
+                    errors += "backup: ${e.message ?: e.javaClass.simpleName}"
+                }
+            }
+
+            // 3. Everything else: workouts, history, photos and the active session.
+            val allNames = (localFiles.keys + remoteEntries.keys + state.fileHashes.keys)
                 .filter { it != SETTINGS_REMOTE_NAME && !it.endsWith(".tmp") }
                 .sorted()
 
@@ -95,6 +141,11 @@ class SyncEngine(
 
                 try {
                     when {
+                        localFile == null && remoteEntry == null -> {
+                            // Gone on both sides: stop tracking it.
+                            newHashes.remove(name)
+                        }
+
                         localFile != null && remoteEntry == null -> {
                             val bytes = store.readBytesOrNull(localFile)
                             if (bytes == null) {
@@ -107,13 +158,28 @@ class SyncEngine(
                         }
 
                         localFile == null && remoteEntry != null -> {
-                            val bytes = remote.read(name)
-                            if (bytes == null) {
+                            val remoteBytes = remote.read(name)
+                            if (remoteBytes == null) {
                                 errors += "$name: remote read failed"
                             } else {
-                                writeLocal(name, bytes)
-                                downloads += name
-                                newHashes[name] = sha256(bytes)
+                                val remoteHash = sha256(remoteBytes)
+                                if (lastHash != null && remoteHash == lastHash) {
+                                    // Deleted on this device since the last sync: drop the backup copy too.
+                                    if (!propagateDeletions) {
+                                        skippedDeletions += name
+                                        newHashes[name] = lastHash
+                                    } else if (remote.delete(name)) {
+                                        deletions += name
+                                        newHashes.remove(name)
+                                    } else {
+                                        errors += "$name: remote delete not supported"
+                                    }
+                                } else {
+                                    // New on the remote, or edited there: bring it onto this device.
+                                    writeLocal(name, remoteBytes)
+                                    downloads += name
+                                    newHashes[name] = remoteHash
+                                }
                             }
                         }
 
@@ -169,15 +235,79 @@ class SyncEngine(
             }
         }
 
-        val result = SyncResult(uploads, downloads, unchanged, errors)
+        val result = SyncResult(
+            uploaded = uploads,
+            downloaded = downloads,
+            deleted = deletions,
+            unchanged = unchanged,
+            errors = errors,
+            skippedDeletions = skippedDeletions,
+        )
         store.saveSyncState(
             state.copy(
-                lastSyncAt = System.currentTimeMillis(),
+                lastSyncAt = clock(),
                 lastMessage = result.summary() + if (errors.isNotEmpty()) " — " + errors.first() else "",
                 fileHashes = newHashes,
+                lastBackupWeek = backupWeek,
             )
         )
         result
+    }
+
+    /**
+     * Remote files a sync would delete: gone from this device, but still matching the hash recorded
+     * at the end of the last sync. Used to ask before removing anything from the server.
+     */
+    suspend fun pendingDeletions(settings: AppSettings): List<String> = withContext(Dispatchers.IO) {
+        if (!settings.isRemoteConfigured()) return@withContext emptyList()
+        val state = store.syncState()
+        val localFiles = localFiles().toMap()
+        remoteFactory(settings).use { remote ->
+            val remoteEntries = runCatching { remote.list() }.getOrNull()
+                ?: return@withContext emptyList()
+            val out = mutableListOf<String>()
+            for (entry in remoteEntries) {
+                val name = entry.name
+                if (name == SETTINGS_REMOTE_NAME || name.endsWith(".tmp")) continue
+                if (localFiles.containsKey(name)) continue
+                val lastHash = state.fileHashes[name] ?: continue
+                val bytes = runCatching { remote.read(name) }.getOrNull() ?: continue
+                if (sha256(bytes) == lastHash) out += name
+            }
+            out.sorted()
+        }
+    }
+
+    /** Zips every local file into backups/starreacher-<week>.zip and keeps the newest [MAX_BACKUPS]. */
+    private suspend fun writeWeeklyBackup(
+        remote: RemoteStorage,
+        localFiles: Map<String, File>,
+        settings: AppSettings,
+    ) {
+        val buffer = ByteArrayOutputStream()
+        ZipOutputStream(buffer).use { zip ->
+            for ((name, file) in localFiles.toSortedMap()) {
+                val bytes = if (name == SETTINGS_REMOTE_NAME) {
+                    encodeSettingsForRemote(settings)
+                } else {
+                    store.readBytesOrNull(file)
+                }
+                if (bytes == null) continue
+                zip.putNextEntry(ZipEntry(name))
+                zip.write(bytes)
+                zip.closeEntry()
+            }
+        }
+        val week = isoWeekKey(clock())
+        remote.write("$BACKUPS_DIR$BACKUP_PREFIX$week.zip", buffer.toByteArray())
+
+        val archives = runCatching { remote.listBackups() }
+            .getOrDefault(emptyList())
+            .filter { it.startsWith(BACKUPS_DIR) && it.endsWith(".zip") }
+            .sorted()
+        for (old in archives.dropLast(MAX_BACKUPS)) {
+            runCatching { remote.delete(old) }
+        }
     }
 
     private suspend fun processSettings(

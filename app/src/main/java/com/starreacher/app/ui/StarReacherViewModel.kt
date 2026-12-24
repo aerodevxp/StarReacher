@@ -4,9 +4,13 @@ import android.app.Application
 import android.net.Uri
 import android.os.VibrationEffect
 import android.os.Vibrator
+import androidx.core.app.NotificationManagerCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.starreacher.app.BuildConfig
 import com.starreacher.app.StarReacherApplication
+import com.starreacher.app.update.UpdateInfo
+import com.starreacher.app.update.Updater
 import com.starreacher.app.ai.AiMessage
 import com.starreacher.app.ai.CoachCadence
 import com.starreacher.app.ai.PlanRequest
@@ -17,6 +21,7 @@ import com.starreacher.app.data.HistoryEntry
 import com.starreacher.app.data.PhotoProcessing
 import com.starreacher.app.data.ProgressPhoto
 import com.starreacher.app.data.SessionPhase
+import com.starreacher.app.data.SkipReason
 import com.starreacher.app.data.SetEntry
 import com.starreacher.app.data.SyncState
 import com.starreacher.app.data.WorkoutDay
@@ -24,6 +29,8 @@ import com.starreacher.app.data.WorkoutProgram
 import com.starreacher.app.data.WorkoutSession
 import com.starreacher.app.data.createSession
 import com.starreacher.app.data.newId
+import com.starreacher.app.notify.RestNotifier
+import com.starreacher.app.notify.Sfx
 import com.starreacher.app.sync.SyncResult
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -102,15 +109,29 @@ class StarReacherViewModel(app: Application) : AndroidViewModel(app) {
     private val _repsInput = MutableStateFlow("")
     val repsInput: StateFlow<String> = _repsInput.asStateFlow()
 
+    private val _updateInfo = MutableStateFlow<UpdateInfo?>(null)
+    val updateInfo: StateFlow<UpdateInfo?> = _updateInfo.asStateFlow()
+
+    private val _updateBusy = MutableStateFlow(false)
+    val updateBusy: StateFlow<Boolean> = _updateBusy.asStateFlow()
+
+    private val _updateStatus = MutableStateFlow("")
+    val updateStatus: StateFlow<String> = _updateStatus.asStateFlow()
+
+    /** Files removed on this device that are still on the backup server, awaiting confirmation. */
+    private val _pendingDeletions = MutableStateFlow<List<String>>(emptyList())
+    val pendingDeletions: StateFlow<List<String>> = _pendingDeletions.asStateFlow()
+
     private var seededSetId: String? = null
     private var chatHistory: List<AiMessage> = emptyList()
+    private var lastRestNotificationSecond: Long = -1L
 
     init {
         viewModelScope.launch {
             repo.bootstrap()
             val s = repo.store.settings()
             if (s.autoSync && s.isRemoteConfigured()) {
-                runCatching { repo.sync() }
+                runCatching { runSync() }
             }
         }
         viewModelScope.launch {
@@ -119,7 +140,7 @@ class StarReacherViewModel(app: Application) : AndroidViewModel(app) {
                 delay(interval * 60_000L)
                 val current = repo.store.settings()
                 if (current.autoSync && current.isRemoteConfigured()) {
-                    runCatching { repo.sync() }
+                    runCatching { runSync() }
                 }
             }
         }
@@ -131,11 +152,18 @@ class StarReacherViewModel(app: Application) : AndroidViewModel(app) {
                 val now = System.currentTimeMillis()
                 _clock.value = now
                 if (current.phase == SessionPhase.RESTING || current.phase == SessionPhase.TRANSITION) {
+                    val remaining = current.restRemaining(now)
+                    updateRestNotification(current, remaining)
                     val ticked = current.tick(now)
                     if (ticked != current) {
                         repo.persistSession(ticked)
-                        if (ticked.restRemaining(now) == 0L) vibrateRestDone()
+                        if (remaining == 0L) {
+                            vibrateRestDone()
+                            announceRestDone(ticked)
+                        }
                     }
+                } else {
+                    clearRestNotification()
                 }
             }
         }
@@ -287,14 +315,101 @@ class StarReacherViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             _busy.value = "Syncing…"
             try {
-                val result = repo.sync()
+                val result = runSync()
                 _message.value = if (result.ok) result.summary() else result.errors.first()
-                val open = _openProgram.value
-                if (open != null) _openProgram.value = repo.store.program(open.id)
+                refreshOpenProgram()
             } catch (e: Exception) {
                 _message.value = "Sync failed: ${e.message ?: e.javaClass.simpleName}"
             } finally {
                 _busy.value = null
+            }
+        }
+    }
+
+    /**
+     * Syncs; when "ask before deleting from the server" is on, remote removals are deferred and
+     * surfaced through [pendingDeletions] so the user can approve them.
+     */
+    private suspend fun runSync(): SyncResult {
+        val ask = repo.settings.value.confirmRemoteDeletions
+        val result = repo.sync(propagateDeletions = !ask)
+        if (ask && result.skippedDeletions.isNotEmpty()) {
+            _pendingDeletions.value = result.skippedDeletions
+        }
+        return result
+    }
+
+    private suspend fun refreshOpenProgram() {
+        val open = _openProgram.value ?: return
+        _openProgram.value = repo.store.program(open.id)
+    }
+
+    /** User approved removing the deleted-on-device files from the backup server. */
+    fun confirmPendingDeletions() {
+        val names = _pendingDeletions.value
+        if (names.isEmpty()) return
+        _pendingDeletions.value = emptyList()
+        viewModelScope.launch {
+            _busy.value = "Removing from server…"
+            try {
+                val result = repo.sync(propagateDeletions = true)
+                _message.value = if (result.ok) result.summary() else result.errors.first()
+                refreshOpenProgram()
+            } catch (e: Exception) {
+                _message.value = "Sync failed: ${e.message ?: e.javaClass.simpleName}"
+            } finally {
+                _busy.value = null
+            }
+        }
+    }
+
+    fun dismissPendingDeletions() {
+        _pendingDeletions.value = emptyList()
+    }
+
+    // ---- self-update -------------------------------------------------------------------
+
+    fun checkForUpdate() {
+        if (_updateBusy.value) return
+        viewModelScope.launch {
+            _updateBusy.value = true
+            _updateStatus.value = "Checking GitHub…"
+            try {
+                val info = Updater.check(BuildConfig.VERSION_NAME)
+                _updateInfo.value = info
+                _updateStatus.value = if (info == null) {
+                    "You're on the latest version (${BuildConfig.VERSION_NAME})."
+                } else {
+                    "Update available: ${info.version}"
+                }
+            } catch (e: Exception) {
+                _updateInfo.value = null
+                _updateStatus.value = "Couldn't check: ${e.message ?: e.javaClass.simpleName}"
+            } finally {
+                _updateBusy.value = false
+            }
+        }
+    }
+
+    fun downloadAndInstallUpdate() {
+        val info = _updateInfo.value ?: return
+        if (_updateBusy.value) return
+        val app = getApplication<Application>()
+        viewModelScope.launch {
+            _updateBusy.value = true
+            _updateStatus.value = "Downloading ${info.version}…"
+            try {
+                val apk = Updater.download(app, info)
+                _updateStatus.value = "Opening the installer…"
+                val started = Updater.install(app, apk)
+                if (!started) {
+                    _updateStatus.value =
+                        "Allow \"install unknown apps\" for Star Reacher, then tap Install again."
+                }
+            } catch (e: Exception) {
+                _updateStatus.value = "Download failed: ${e.message ?: e.javaClass.simpleName}"
+            } finally {
+                _updateBusy.value = false
             }
         }
     }
@@ -341,6 +456,35 @@ class StarReacherViewModel(app: Application) : AndroidViewModel(app) {
         runCatching {
             val vibrator = getApplication<Application>().getSystemService(Vibrator::class.java)
             vibrator?.vibrate(VibrationEffect.createWaveform(longArrayOf(0, 220, 140, 220), -1))
+        }
+    }
+
+    private fun updateRestNotification(session: WorkoutSession, remainingMs: Long) {
+        val s = repo.settings.value
+        if (!s.restNotificationEnabled) return
+        if (remainingMs <= 0L) return
+        val app = getApplication<Application>()
+        if (!NotificationManagerCompat.from(app).areNotificationsEnabled()) return
+        val secondKey = (remainingMs + 999L) / 1000L
+        if (secondKey == lastRestNotificationSecond) return
+        lastRestNotificationSecond = secondKey
+        runCatching { RestNotifier.updateRest(app, remainingMs, session) }
+    }
+
+    private fun clearRestNotification() {
+        if (lastRestNotificationSecond < 0L) return
+        lastRestNotificationSecond = -1L
+        runCatching { RestNotifier.clear(getApplication()) }
+    }
+
+    private fun announceRestDone(session: WorkoutSession) {
+        val app = getApplication<Application>()
+        val s = repo.settings.value
+        runCatching { RestNotifier.clear(app) }
+        lastRestNotificationSecond = -1L
+        if (s.restSoundEnabled) Sfx.playRestDone(app)
+        if (s.restNotificationEnabled && NotificationManagerCompat.from(app).areNotificationsEnabled()) {
+            runCatching { RestNotifier.notifyDone(app, session) }
         }
     }
 
@@ -393,10 +537,25 @@ class StarReacherViewModel(app: Application) : AndroidViewModel(app) {
 
     private suspend fun commitSession(next: WorkoutSession) {
         if (next.isFinished) {
+            clearRestNotification()
+            val fullyCompleted = next.totalSets > 0 && next.completedSets >= next.totalSets
+            announceWorkoutFinished(fullyCompleted)
             val entry = repo.finishSession(next)
             maybeAutoAdvice(entry)
         } else {
             repo.persistSession(next)
+        }
+    }
+
+    /** Plays the finish announcer after a short gap so it does not clash with the set-done chime. */
+    private fun announceWorkoutFinished(fullyCompleted: Boolean) {
+        if (!repo.settings.value.finishSoundEnabled) return
+        val app = getApplication<Application>()
+        viewModelScope.launch {
+            delay(450)
+            runCatching {
+                if (fullyCompleted) Sfx.playFinishFull(app) else Sfx.playFinishPartial(app)
+            }
         }
     }
 
@@ -443,6 +602,9 @@ class StarReacherViewModel(app: Application) : AndroidViewModel(app) {
         val weight = _weightInput.value.trim().ifBlank { set?.targetWeight.orEmpty() }
         val reps = _repsInput.value.trim().ifBlank { set?.targetReps.orEmpty() }
         val extra = repo.settings.value.transitionExtraSeconds.coerceIn(0, 600) * 1000L
+        if (repo.settings.value.setSoundEnabled) {
+            runCatching { Sfx.playCheckpoint(getApplication<Application>()) }
+        }
         viewModelScope.launch {
             commitSession(current.completeCurrentSet(now, weight, reps, extra))
         }
@@ -472,12 +634,19 @@ class StarReacherViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun skipExercise() {
+    fun skipExercise(reason: SkipReason, note: String = "") {
         val current = repo.session.value ?: return
         if (current.isFinished) return
         viewModelScope.launch {
-            commitSession(current.skipExercise(System.currentTimeMillis()))
+            commitSession(current.skipExercise(System.currentTimeMillis(), reason, note))
         }
+    }
+
+    /** Reorders the exercises of the running session only; the saved program is untouched. */
+    fun moveSessionExercise(fromIndex: Int, toIndex: Int) {
+        val current = repo.session.value ?: return
+        if (current.isFinished) return
+        viewModelScope.launch { repo.persistSession(current.moveExercise(fromIndex, toIndex)) }
     }
 
     fun addSet() {
@@ -492,6 +661,29 @@ class StarReacherViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch { repo.persistSession(current.undoLastSet()) }
     }
 
+    /** Session tree navigation: jump to any set, reopening it when going back. */
+    fun jumpToSessionSet(exerciseIdx: Int, setIdx: Int, reopen: Boolean) {
+        val current = repo.session.value ?: return
+        viewModelScope.launch { repo.persistSession(current.jumpToSet(exerciseIdx, setIdx, reopen)) }
+    }
+
+    fun updateSessionExerciseNote(exerciseId: String, notes: String) {
+        val current = repo.session.value ?: return
+        viewModelScope.launch { repo.persistSession(current.updateExerciseNotes(exerciseId, notes)) }
+    }
+
+    fun updateSessionSetNote(exerciseId: String, setId: String, note: String) {
+        val current = repo.session.value ?: return
+        val ex = current.exercises.firstOrNull { it.id == exerciseId } ?: return
+        val set = ex.sets.firstOrNull { it.id == setId } ?: return
+        viewModelScope.launch { repo.persistSession(current.updateSet(exerciseId, set.copy(note = note))) }
+    }
+
+    fun updateSessionNote(note: String) {
+        val current = repo.session.value ?: return
+        viewModelScope.launch { repo.persistSession(current.updateNote(note)) }
+    }
+
     fun finishEarly() {
         val current = repo.session.value ?: return
         viewModelScope.launch { commitSession(current.forceFinish(System.currentTimeMillis())) }
@@ -499,6 +691,7 @@ class StarReacherViewModel(app: Application) : AndroidViewModel(app) {
 
     fun discardWorkout() {
         viewModelScope.launch {
+            clearRestNotification()
             repo.persistSession(null)
             repo.clearLastFinished()
             _screen.value = Screen.Programs

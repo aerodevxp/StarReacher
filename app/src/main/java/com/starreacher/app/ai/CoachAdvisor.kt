@@ -3,6 +3,7 @@ package com.starreacher.app.ai
 import com.starreacher.app.data.CoachProfile
 import com.starreacher.app.data.HistoryCalc
 import com.starreacher.app.data.HistoryEntry
+import com.starreacher.app.data.SkipReason
 import com.starreacher.app.data.WorkoutProgram
 import java.io.IOException
 import java.text.SimpleDateFormat
@@ -66,7 +67,9 @@ class CoachAdvisor(private val client: AiClient) {
             if (last.prCount > 0) add("${last.prCount} PR${if (last.prCount > 1) "s" else ""}")
         }.joinToString(" · ")
         sb.appendLine("Totals: $stats")
-        if (last.skipped.isNotEmpty()) sb.appendLine("Skipped: ${last.skipped.joinToString(", ")}")
+        val skipLine = skipSummary(last)
+        if (skipLine.isNotBlank()) sb.appendLine("Skipped: $skipLine")
+        if (last.note.isNotBlank()) sb.appendLine("Workout note: ${last.note.take(400)}")
 
         sb.appendLine()
         sb.appendLine("Sets in order:")
@@ -125,6 +128,23 @@ class CoachAdvisor(private val client: AiClient) {
 
     private fun setsLabel(count: Int): String = "$count set${if (count == 1) "" else "s"}"
 
+    /** "Bench (not doing it today: shoulder pain); Leg Curls (machine occupied)". */
+    private fun skipSummary(entry: HistoryEntry): String {
+        if (entry.skipRecords.isEmpty()) return entry.skipped.joinToString(", ")
+        val covered = entry.skipRecords.map { it.exerciseName }.toSet()
+        val parts = entry.skipRecords.map { rec ->
+            val why = when (rec.reason) {
+                SkipReason.NOT_TODAY ->
+                    "not doing it today" + if (rec.note.isNotBlank()) ": ${rec.note.take(160)}" else ""
+                SkipReason.MACHINE_OCCUPIED ->
+                    "machine occupied" + if (rec.note.isNotBlank()) " (${rec.note.take(80)})" else ""
+            }
+            "${rec.exerciseName.ifBlank { "Exercise" }} ($why)"
+        }
+        val leftovers = entry.skipped.filter { it !in covered }
+        return (parts + leftovers).joinToString("; ")
+    }
+
     private fun formatDate(millis: Long): String =
         SimpleDateFormat("EEE MMM d, yyyy", Locale.US).format(Date(millis))
 
@@ -145,7 +165,7 @@ class CoachAdvisor(private val client: AiClient) {
             - 2 to 4 bullets, each on its own line starting with "• ". 110 words max in total.
             - Only use numbers that appear in the log. Never invent a weight, rep count or exercise.
             - Be concrete about next session: what to load, what rep target to hit, which lift to push or back off, what to fix.
-            - If a planned exercise was skipped or sets were cut, say plainly whether to make it up and how.
+            - If an exercise was skipped, use the stated reason: "not doing it today" comes with the user's own note — acknowledge it and say whether or when to make it up instead of pushing; "machine occupied" is a logistics issue — suggest a swap or retrying next session. If sets were cut, say whether to make them up and how.
             - If a lift regressed compared with the earlier sessions or stalled, name it and say why it probably happened.
             - No greetings, no disclaimers, no restating the whole log, no generic motivation.
         """.trimIndent()

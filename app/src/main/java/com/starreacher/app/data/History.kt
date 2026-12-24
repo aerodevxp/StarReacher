@@ -24,6 +24,8 @@ data class HistoryEntry(
     val finishedAt: Long = 0L,
     val sets: List<HistorySet> = emptyList(),
     val skipped: List<String> = emptyList(),
+    val skipRecords: List<SkipRecord> = emptyList(),
+    val note: String = "",
     val advice: String = "",
     val advisedAt: Long = 0L,
 ) {
@@ -138,6 +140,8 @@ object HistoryCalc {
                 finishedAt = session.finishedAt.takeIf { it > 0L } ?: System.currentTimeMillis(),
                 sets = sets,
                 skipped = session.skipped,
+                skipRecords = session.skipRecords,
+                note = session.note,
             ),
             priorHistory,
         )

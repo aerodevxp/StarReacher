@@ -69,6 +69,7 @@ fun PhotosScreen(vm: StarReacherViewModel, snackbar: SnackbarHostState) {
 
     Scaffold(
         containerColor = Color.Transparent,
+        contentColor = MaterialTheme.colorScheme.onBackground,
         snackbarHost = { SnackbarHost(snackbar) },
         topBar = {
             TopAppBar(

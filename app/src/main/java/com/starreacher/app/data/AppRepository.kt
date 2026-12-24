@@ -204,8 +204,8 @@ class AppRepository(val store: WorkoutStore) : AgentHost {
         _settings.value = settings
     }
 
-    suspend fun sync(): SyncResult {
-        val result = SyncEngine(store).sync(_settings.value)
+    suspend fun sync(propagateDeletions: Boolean = true): SyncResult {
+        val result = SyncEngine(store).sync(_settings.value, propagateDeletions)
         _lastSync.value = result
         _syncState.value = store.syncState()
         refreshPrograms()
@@ -214,6 +214,10 @@ class AppRepository(val store: WorkoutStore) : AgentHost {
         _settings.value = store.settings()
         return result
     }
+
+    /** Files deleted on this device that are still sitting on the backup server. */
+    suspend fun pendingRemoteDeletions(): List<String> =
+        SyncEngine(store).pendingDeletions(_settings.value)
 
     // ---- agent -------------------------------------------------------------------------
 

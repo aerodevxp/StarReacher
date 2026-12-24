@@ -1,6 +1,21 @@
 package com.starreacher.app.ui
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.snapping.SnapPosition
+import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.graphics.graphicsLayer
+import kotlin.math.abs
+import kotlinx.coroutines.launch
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -14,13 +29,18 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -29,6 +49,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -39,11 +60,13 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -52,13 +75,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
 import com.starreacher.app.data.HistoryEntry
 import com.starreacher.app.data.SessionPhase
+import com.starreacher.app.data.SkipReason
 import com.starreacher.app.data.UpcomingSet
 import com.starreacher.app.data.WorkoutSession
 import java.text.SimpleDateFormat
@@ -81,6 +107,20 @@ fun WorkoutScreen(vm: StarReacherViewModel, snackbar: SnackbarHostState) {
     var menuOpen by remember { mutableStateOf(false) }
     var confirmFinish by remember { mutableStateOf(false) }
     var confirmDiscard by remember { mutableStateOf(false) }
+    var reorderOpen by remember { mutableStateOf(false) }
+
+    val context = LocalContext.current
+    val permissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { }
+    LaunchedEffect(Unit) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
 
     // Keep the screen awake for the whole session: hands are busy, phones lock fast.
     val view = LocalView.current
@@ -102,6 +142,7 @@ fun WorkoutScreen(vm: StarReacherViewModel, snackbar: SnackbarHostState) {
 
     Scaffold(
         containerColor = Color.Transparent,
+        contentColor = MaterialTheme.colorScheme.onBackground,
         snackbarHost = { SnackbarHost(snackbar) },
         topBar = {
             TopAppBar(
@@ -131,6 +172,10 @@ fun WorkoutScreen(vm: StarReacherViewModel, snackbar: SnackbarHostState) {
                                 Icon(Icons.Default.MoreVert, contentDescription = "More")
                             }
                             DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                                DropdownMenuItem(
+                                    text = { Text("Reorder exercises") },
+                                    onClick = { menuOpen = false; reorderOpen = true },
+                                )
                                 DropdownMenuItem(
                                     text = { Text("Finish workout") },
                                     leadingIcon = { Icon(Icons.Default.Check, null) },
@@ -187,6 +232,15 @@ fun WorkoutScreen(vm: StarReacherViewModel, snackbar: SnackbarHostState) {
             },
         )
     }
+
+    val reorderSession = s
+    if (reorderOpen && reorderSession != null) {
+        ReorderExercisesDialog(
+            session = reorderSession,
+            onMove = { from, to -> vm.moveSessionExercise(from, to) },
+            onDismiss = { reorderOpen = false },
+        )
+    }
 }
 
 @Composable
@@ -214,6 +268,10 @@ private fun WorkingBody(
         if (exercise.scheme.isNotBlank()) add(exercise.scheme)
         add("Rest ${formatRestLabel(exercise.restSeconds)}")
     }.joinToString(" · ")
+    var editExerciseNote by remember(exercise.id) { mutableStateOf(false) }
+    var editSetNote by remember(set.id) { mutableStateOf(false) }
+    var editWorkoutNote by remember(session.id) { mutableStateOf(false) }
+    var skipOpen by remember(exercise.id) { mutableStateOf(false) }
 
     LazyColumn(
         modifier = modifier,
@@ -223,11 +281,17 @@ private fun WorkingBody(
         item(key = "current") {
             Card(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(16.dp)) {
-                    Text(
-                        exercise.name,
-                        style = MaterialTheme.typography.headlineSmall,
-                        fontWeight = FontWeight.SemiBold,
-                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            exercise.name,
+                            style = MaterialTheme.typography.headlineSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.weight(1f),
+                        )
+                        IconButton(onClick = { editExerciseNote = true }) {
+                            Icon(Icons.Default.Edit, contentDescription = "Edit exercise note")
+                        }
+                    }
                     Text(
                         meta,
                         style = MaterialTheme.typography.bodyMedium,
@@ -254,11 +318,17 @@ private fun WorkingBody(
                     HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.3f))
                     Spacer(Modifier.height(12.dp))
 
-                    Text(
-                        set.label.ifBlank { "Set" },
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            set.label.ifBlank { "Set" },
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.weight(1f),
+                        )
+                        IconButton(onClick = { editSetNote = true }) {
+                            Icon(Icons.Default.Edit, contentDescription = "Edit set note")
+                        }
+                    }
                     Text(
                         "Target ${previewText(set.targetWeight, set.targetReps).ifBlank { "—" }}",
                         style = MaterialTheme.typography.bodySmall,
@@ -307,6 +377,10 @@ private fun WorkingBody(
             }
         }
 
+        item(key = "workout-note") {
+            NoteCard("Workout note", session.note) { editWorkoutNote = true }
+        }
+
         item(key = "actions") {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -322,9 +396,15 @@ private fun WorkingBody(
                 ) {
                     Text("Undo set")
                 }
-                OutlinedButton(onClick = { vm.skipExercise() }, modifier = Modifier.weight(1f)) {
+                OutlinedButton(onClick = { skipOpen = true }, modifier = Modifier.weight(1f)) {
                     Text("Skip")
                 }
+            }
+        }
+
+        item(key = "tree") {
+            SessionWheelCard(session) { ei, si, reopen ->
+                vm.jumpToSessionSet(ei, si, reopen)
             }
         }
 
@@ -339,6 +419,89 @@ private fun WorkingBody(
             }
             items(upNext, key = { it.setId }) { item -> UpcomingRow(item) }
         }
+    }
+
+    if (editWorkoutNote) {
+        var note by remember(session.id) { mutableStateOf(session.note) }
+        AlertDialog(
+            onDismissRequest = { editWorkoutNote = false },
+            title = { Text("Workout note") },
+            text = {
+                OutlinedTextField(
+                    value = note,
+                    onValueChange = { note = it },
+                    label = { Text("Note") },
+                    minLines = 3,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    vm.updateSessionNote(note.trim())
+                    editWorkoutNote = false
+                }) { Text("Save") }
+            },
+            dismissButton = { TextButton(onClick = { editWorkoutNote = false }) { Text("Cancel") } },
+        )
+    }
+
+    if (skipOpen) {
+        SkipExerciseDialog(
+            exerciseName = exercise.name,
+            onDismiss = { skipOpen = false },
+            onConfirm = { reason, note ->
+                skipOpen = false
+                vm.skipExercise(reason, note)
+            },
+        )
+    }
+
+    if (editExerciseNote) {
+        var note by remember(exercise.id) { mutableStateOf(exercise.notes) }
+        AlertDialog(
+            onDismissRequest = { editExerciseNote = false },
+            title = { Text("Exercise note") },
+            text = {
+                OutlinedTextField(
+                    value = note,
+                    onValueChange = { note = it },
+                    label = { Text("Note") },
+                    minLines = 2,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    vm.updateSessionExerciseNote(exercise.id, note.trim())
+                    editExerciseNote = false
+                }) { Text("Save") }
+            },
+            dismissButton = { TextButton(onClick = { editExerciseNote = false }) { Text("Cancel") } },
+        )
+    }
+
+    if (editSetNote) {
+        var note by remember(set.id) { mutableStateOf(set.note) }
+        AlertDialog(
+            onDismissRequest = { editSetNote = false },
+            title = { Text("Set note") },
+            text = {
+                OutlinedTextField(
+                    value = note,
+                    onValueChange = { note = it },
+                    label = { Text("Note") },
+                    minLines = 2,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    vm.updateSessionSetNote(exercise.id, set.id, note.trim())
+                    editSetNote = false
+                }) { Text("Save") }
+            },
+            dismissButton = { TextButton(onClick = { editSetNote = false }) { Text("Cancel") } },
+        )
     }
 }
 
@@ -358,6 +521,8 @@ private fun RestBody(
     val nextExercise = session.currentExercise
     val nextSet = session.currentSet
     val after = session.upcoming(limit = 7).drop(1)
+    var editWorkoutNote by remember(session.id) { mutableStateOf(false) }
+    var editNextSetNote by remember(nextSet?.id) { mutableStateOf(false) }
 
     Column(
         modifier = modifier.verticalScroll(rememberScrollState()).padding(16.dp),
@@ -398,15 +563,30 @@ private fun RestBody(
             Button(onClick = { vm.skipRest() }) { Text(if (over) "Next set" else "Skip rest") }
         }
 
+        Spacer(Modifier.height(14.dp))
+        SessionWheelCard(session) { ei, si, reopen -> vm.jumpToSessionSet(ei, si, reopen) }
+
+        Spacer(Modifier.height(12.dp))
+        NoteCard("Workout note", session.note) { editWorkoutNote = true }
+
         if (nextExercise != null && nextSet != null) {
             Spacer(Modifier.height(18.dp))
             Card(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(14.dp)) {
-                    Text(
-                        "Next up",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            "Next up",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.weight(1f),
+                        )
+                        IconButton(onClick = { editNextSetNote = true }) {
+                            Icon(Icons.Default.Edit, contentDescription = "Edit set note")
+                        }
+                    }
                     Spacer(Modifier.height(4.dp))
                     Text(
                         nextExercise.name,
@@ -444,7 +624,217 @@ private fun RestBody(
                 after.forEach { UpcomingRow(it) }
             }
         }
+        if (editWorkoutNote) {
+            var note by remember(session.id) { mutableStateOf(session.note) }
+            AlertDialog(
+                onDismissRequest = { editWorkoutNote = false },
+                title = { Text("Workout note") },
+                text = {
+                    OutlinedTextField(
+                        value = note,
+                        onValueChange = { note = it },
+                        label = { Text("Note") },
+                        minLines = 3,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        vm.updateSessionNote(note.trim())
+                        editWorkoutNote = false
+                    }) { Text("Save") }
+                },
+                dismissButton = { TextButton(onClick = { editWorkoutNote = false }) { Text("Cancel") } },
+            )
+        }
+
+        if (editNextSetNote && nextExercise != null && nextSet != null) {
+            var note by remember(nextSet.id) { mutableStateOf(nextSet.note) }
+            AlertDialog(
+                onDismissRequest = { editNextSetNote = false },
+                title = { Text("${nextSet.label.ifBlank { "Set" }} note") },
+                text = {
+                    OutlinedTextField(
+                        value = note,
+                        onValueChange = { note = it },
+                        label = { Text("Note") },
+                        minLines = 2,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        vm.updateSessionSetNote(nextExercise.id, nextSet.id, note.trim())
+                        editNextSetNote = false
+                    }) { Text("Save") }
+                },
+                dismissButton = { TextButton(onClick = { editNextSetNote = false }) { Text("Cancel") } },
+            )
+        }
+
         Spacer(Modifier.height(24.dp))
+    }
+}
+
+private val WheelItemHeight = 40.dp
+private val WheelHeight = 200.dp
+
+private data class WheelSet(
+    val exerciseIndex: Int,
+    val setIndex: Int,
+    val exerciseName: String,
+    val setLabel: String,
+    val preview: String,
+    val completed: Boolean,
+    val isCurrent: Boolean,
+)
+
+/**
+ * Roulette-style vertical wheel (like the iOS Clock timer picker) over every set in the session.
+ * Spin it to any set and jump there: past sets reopen, future sets are skipped to.
+ */
+@Composable
+private fun SessionWheelCard(session: WorkoutSession, onJump: (Int, Int, Boolean) -> Unit) {
+    val items = remember(session) {
+        session.exercises.flatMapIndexed { ei, ex ->
+            ex.sets.mapIndexed { si, set ->
+                WheelSet(
+                    exerciseIndex = ei,
+                    setIndex = si,
+                    exerciseName = ex.name.ifBlank { "Exercise" },
+                    setLabel = set.label.ifBlank { "Set ${si + 1}" },
+                    preview = previewText(
+                        set.weight.ifBlank { set.targetWeight },
+                        set.reps.ifBlank { set.targetReps },
+                    ).ifBlank { "—" },
+                    completed = set.completed,
+                    isCurrent = ei == session.exerciseIndex && si == session.setIndex,
+                )
+            }
+        }
+    }
+    if (items.isEmpty()) return
+    val currentIndex = items.indexOfFirst { it.isCurrent }.coerceAtLeast(0)
+    val state = rememberLazyListState(initialFirstVisibleItemIndex = currentIndex)
+    val fling = rememberSnapFlingBehavior(lazyListState = state, snapPosition = SnapPosition.Center)
+    val scope = rememberCoroutineScope()
+    val selectedIndex by remember {
+        derivedStateOf {
+            val info = state.layoutInfo
+            val center = (info.viewportStartOffset + info.viewportEndOffset) / 2
+            info.visibleItemsInfo
+                .minByOrNull { abs(it.offset + it.size / 2 - center) }
+                ?.index
+                ?: currentIndex
+        }
+    }
+
+    // Re-centre whenever the active set changes (set done, undo, jump).
+    LaunchedEffect(currentIndex) {
+        state.animateScrollToItem(currentIndex)
+    }
+
+    val selected = items.getOrNull(selectedIndex) ?: items[currentIndex]
+
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(12.dp)) {
+            Text(
+                "Go to set",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.primary,
+            )
+            Spacer(Modifier.height(4.dp))
+            Box(
+                modifier = Modifier.fillMaxWidth().height(WheelHeight),
+                contentAlignment = Alignment.Center,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(WheelItemHeight)
+                        .background(
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                            RoundedCornerShape(12.dp),
+                        ),
+                )
+                LazyColumn(
+                    state = state,
+                    flingBehavior = fling,
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(vertical = (WheelHeight - WheelItemHeight) / 2f),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    itemsIndexed(items) { index, item ->
+                        val distance = abs(index - selectedIndex)
+                        val scale = (1f - distance * 0.12f).coerceIn(0.6f, 1f)
+                        val alpha = (1f - distance * 0.26f).coerceIn(0.18f, 1f)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(WheelItemHeight)
+                                .graphicsLayer {
+                                    scaleX = scale
+                                    scaleY = scale
+                                    this.alpha = alpha
+                                }
+                                .clickable(onClick = {
+                                    scope.launch { state.animateScrollToItem(index) }
+                                })
+                                .padding(horizontal = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Box(
+                                modifier = Modifier.width(22.dp).height(22.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                when {
+                                    item.isCurrent -> Text(
+                                        "●",
+                                        color = MaterialTheme.colorScheme.primary,
+                                        fontSize = 12.sp,
+                                    )
+                                    item.completed -> Icon(
+                                        Icons.Default.Check,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.height(16.dp).width(16.dp),
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                "${item.setLabel} · ${item.exerciseName}",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = if (item.isCurrent) FontWeight.Bold else FontWeight.Normal,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                item.preview,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.height(6.dp))
+            val label = when {
+                selected.isCurrent -> "You're on ${selected.setLabel} · ${selected.exerciseName}"
+                selected.completed -> "Reopen ${selected.setLabel} · ${selected.exerciseName}"
+                else -> "Jump to ${selected.setLabel} · ${selected.exerciseName}"
+            }
+            Button(
+                onClick = { onJump(selected.exerciseIndex, selected.setIndex, selected.completed) },
+                enabled = !selected.isCurrent,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
     }
 }
 
@@ -513,13 +903,32 @@ private fun SummaryBody(vm: StarReacherViewModel, entry: HistoryEntry, modifier:
                             fontWeight = FontWeight.SemiBold,
                         )
                     }
-                    if (entry.skipped.isNotEmpty()) {
+                    val skipLines = skippedLines(entry)
+                    if (skipLines.isNotEmpty()) {
                         Spacer(Modifier.height(8.dp))
+                        skipLines.forEach { line ->
+                            Text(
+                                "Skipped: $line",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        if (entry.note.isNotBlank()) {
+            item(key = "workout-note") {
+                Card(Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(12.dp)) {
                         Text(
-                            "Skipped: ${entry.skipped.joinToString(", ")}",
-                            style = MaterialTheme.typography.bodySmall,
+                            "Workout note",
+                            style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
+                        Spacer(Modifier.height(2.dp))
+                        Text(entry.note, style = MaterialTheme.typography.bodyMedium)
                     }
                 }
             }
@@ -732,6 +1141,7 @@ fun HistoryScreen(vm: StarReacherViewModel, snackbar: SnackbarHostState) {
 
     Scaffold(
         containerColor = Color.Transparent,
+        contentColor = MaterialTheme.colorScheme.onBackground,
         snackbarHost = { SnackbarHost(snackbar) },
         topBar = {
             TopAppBar(
@@ -880,9 +1290,17 @@ private fun HistoryCard(
                     }
                     Spacer(Modifier.height(4.dp))
                 }
-                if (entry.skipped.isNotEmpty()) {
+                skippedLines(entry).forEach { line ->
                     Text(
-                        "Skipped: ${entry.skipped.joinToString(", ")}",
+                        "Skipped: $line",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                if (entry.note.isNotBlank()) {
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        "Note: ${entry.note}",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -897,6 +1315,163 @@ private fun HistoryCard(
             }
         }
     }
+}
+
+/** Small editable note panel shown during a session. */
+@Composable
+private fun NoteCard(label: String, note: String, onEdit: () -> Unit) {
+    Card(Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(
+                    label,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Text(
+                    note.ifBlank { "Tap the pencil to add a note" },
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = if (note.isBlank()) MaterialTheme.colorScheme.onSurfaceVariant
+                    else MaterialTheme.colorScheme.onSurface,
+                )
+            }
+            IconButton(onClick = onEdit) {
+                Icon(Icons.Default.Edit, contentDescription = "Edit $label")
+            }
+        }
+    }
+}
+
+/** Asks why an exercise is being skipped; "not doing it today" requires a note. */
+@Composable
+private fun SkipExerciseDialog(
+    exerciseName: String,
+    onDismiss: () -> Unit,
+    onConfirm: (SkipReason, String) -> Unit,
+) {
+    var reason by remember { mutableStateOf(SkipReason.MACHINE_OCCUPIED) }
+    var note by remember { mutableStateOf("") }
+    val requiresNote = reason == SkipReason.NOT_TODAY
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Skip exercise?") },
+        text = {
+            Column {
+                Text(
+                    exerciseName.ifBlank { "Exercise" },
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Spacer(Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(
+                        selected = reason == SkipReason.NOT_TODAY,
+                        onClick = { reason = SkipReason.NOT_TODAY },
+                        label = { Text("Not doing it today") },
+                    )
+                    FilterChip(
+                        selected = reason == SkipReason.MACHINE_OCCUPIED,
+                        onClick = { reason = SkipReason.MACHINE_OCCUPIED },
+                        label = { Text("Machine occupied") },
+                    )
+                }
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = note,
+                    onValueChange = { note = it },
+                    label = { Text(if (requiresNote) "Why not today? (required)" else "Note (optional)") },
+                    minLines = 2,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                if (requiresNote && note.isBlank()) {
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        "Add a short reason so the coach can follow up later.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = !requiresNote || note.isNotBlank(),
+                onClick = { onConfirm(reason, note.trim()) },
+            ) { Text("Skip") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
+}
+
+/** Moves exercises up/down for this session only; the saved program keeps its order. */
+@Composable
+private fun ReorderExercisesDialog(
+    session: WorkoutSession,
+    onMove: (Int, Int) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Reorder exercises") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                Text(
+                    "Changes apply to this session only; the saved program keeps its order.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(8.dp))
+                session.exercises.forEachIndexed { index, ex ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            ex.name.ifBlank { "Exercise" },
+                            style = MaterialTheme.typography.bodyMedium,
+                            modifier = Modifier.weight(1f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        IconButton(
+                            onClick = { onMove(index, index - 1) },
+                            enabled = index > 0,
+                        ) {
+                            Icon(Icons.Default.KeyboardArrowUp, contentDescription = "Move up")
+                        }
+                        IconButton(
+                            onClick = { onMove(index, index + 1) },
+                            enabled = index < session.exercises.lastIndex,
+                        ) {
+                            Icon(Icons.Default.KeyboardArrowDown, contentDescription = "Move down")
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Done") } },
+    )
+}
+
+/** One readable line per skipped exercise, including the reason when one was recorded. */
+private fun skippedLines(entry: HistoryEntry): List<String> {
+    val covered = entry.skipRecords.map { it.exerciseName }.toSet()
+    val out = mutableListOf<String>()
+    for (rec in entry.skipRecords) {
+        val why = when (rec.reason) {
+            SkipReason.NOT_TODAY -> "not doing it today" +
+                if (rec.note.isNotBlank()) " — ${rec.note}" else ""
+            SkipReason.MACHINE_OCCUPIED -> "machine occupied" +
+                if (rec.note.isNotBlank()) " — ${rec.note}" else ""
+        }
+        out += "${rec.exerciseName.ifBlank { "Exercise" }} · $why"
+    }
+    val leftovers = entry.skipped.filter { it !in covered }
+    if (leftovers.isNotEmpty()) out += leftovers.joinToString(", ")
+    return out
 }
 
 // ---- small formatting helpers shared by the workout screens --------------------------------

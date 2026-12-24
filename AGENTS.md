@@ -1,0 +1,108 @@
+# AGENTS.md
+
+Guidance for AI coding agents working in this repository.
+
+## Project
+
+**Star Reacher** (`com.starreacher.app`) is a single-module Android workout-tracking app.
+
+- **Language / UI**: Kotlin + Jetpack Compose (Material 3), AndroidX ViewModel, coroutines/Flow.
+- **Serialization**: `kotlinx.serialization.json` via the shared `AppJson` instance.
+- **Min SDK 26**, compile/target SDK 36, JVM 17.
+- **Build**: Gradle 8.14.3, AGP 8.13.2, Kotlin 2.2.21.
+
+## Build and test
+
+Requires JDK 17+ (21 recommended) and an Android SDK with platform 36 and build-tools 36.
+`ANDROID_HOME` (or `sdk.dir` in `local.properties`) must point at the SDK.
+
+```bash
+./gradlew :app:testDebugUnitTest      # unit tests
+./gradlew :app:assembleDebug          # debug APK -> app/build/outputs/apk/debug/app-debug.apk
+```
+
+There is no lint/format task configured; match the surrounding style.
+
+**Releasing**: `scripts/release.sh [version]` bumps `versionName`/`versionCode` in
+`app/build.gradle.kts`, runs the unit tests, commits, tags `v<version>` and pushes.
+`.github/workflows/release.yml` then builds the APK and publishes the GitHub release that
+`update/Updater.kt` reads. CI signs with the committed `keystore/debug.keystore` so
+updates install over existing installs; an optional `DEBUG_KEYSTORE_BASE64` secret
+overrides it.
+
+## Architecture
+
+Source root: `app/src/main/java/com/starreacher/app/`
+
+- `StarReacherApplication.kt` — owns the single `AppRepository` and injects it into the `ViewModel`.
+- `ui/StarReacherViewModel.kt` — `AndroidViewModel` exposing `StateFlow`s for programs, settings,
+  sync, session, history, photos, chat, and busy/error flags. Screens are plain Compose functions
+  that collect these flows.
+- `ui/StarReacherApp.kt`, `ui/WorkoutScreens.kt`, `ui/ProgressScreens.kt` — navigation + screens.
+  `Starfield.kt` and `Theme.kt` cover visuals. There is no Navigation library; the current screen is a
+  `sealed interface Screen` held in the ViewModel.
+- `data/AppRepository.kt` — single entry point for the UI and the AI agent. Implements `AgentHost`;
+  owns stores and exposes suspend helpers.
+- `data/WorkoutStore.kt` — filesystem persistence (see below). Use this for all file I/O.
+- `data/*` — serializable models (`Models.kt`, `SessionModels.kt`, `History.kt`, `Profile.kt`,
+  `AppSettings.kt`), plus pure helpers (`RestTimes.kt`, `ProgressDigest.kt`, `HistoryCalc`,
+  `PhotoProcessing.kt`).
+- `ai/` — OpenAI-compatible client and agents: `AiClient`/`OpenAiClient`, `AiModels`,
+  `WorkoutAgent` (tool-calling; the model can edit/create programs and import markdown through
+  `AgentHost`), `CoachAdvisor` (post-session notes), `ProgramPlanner` (new program iterations from
+  history + profile + photos).
+- `importer/MarkdownImporter.kt` — converts pasted markdown notes into programs.
+- `sync/` — `RemoteStorage` interface (`FtpRemoteStorage`, `SmbRemoteStorage`) and `SyncEngine`.
+
+## Persistence and sync
+
+Everything lives under `filesDir/starreacher/` so each file can sync independently:
+
+- `workouts/<id>.json`, `history/<id>.json`, `photos/<id>.jpg` + `photos/<id>.json`
+- `settings.json`, `sync_state.json`, `active_session.json`
+
+Rules to preserve when editing data code:
+
+- The **device is the primary store**; the remote is a backup. A deletion on the device is
+  propagated to the remote when the remote copy still matches the hash recorded in
+  `sync_state.json`; if the remote copy was edited since, it wins and is downloaded instead.
+- `SyncEngine` writes one zip per ISO week to `backups/starreacher-<year>-W<week>.zip` before any
+  upload or remote delete, and prunes everything but the newest 3. `RemoteStorage.delete` returns
+  false when a backend cannot delete, which surfaces as a sync error rather than silent data loss.
+- Secrets (`AppSettings.password`, `aiApiKey`) are **never uploaded**: `syncedCopy()` blanks them and
+  `SyncEngine` merges them back on import. Never introduce new fields that leak credentials into
+  synced files.
+- Writes go through `WorkoutStore` (mutex + `Dispatchers.IO` + atomic write helper). Don't add
+  ad-hoc file I/O in UI code.
+- `SyncEngine` compares local hash, remote hash, and the last-synced hash in `sync_state.json` to
+  decide upload/download/conflict (newer modification time wins).
+
+## AI integration
+
+- Calls go through the `AiClient` interface so tests can fake it; `OpenAiClient` uses OkHttp. The
+  endpoint is any OpenAI-compatible chat API (default: Venice.ai).
+- `WorkoutAgent` enforces a `maxToolRounds` cap and routes all mutations through `AgentHost`.
+  Keep the agent data-driven and defensive: model JSON replies are parsed defensively (fenced or
+  bare objects) and replies with no usable sets must be rejected.
+- Prompts forbid inventing numbers and estimating body-fat/medical claims from photos.
+
+## Testing
+
+- Plain JUnit 4 tests in `app/src/test/java/com/starreacher/app/`. No Robolectric or instrumented
+  tests; `unitTests.isReturnDefaultValues = true` lets android-stub types behave as no-ops.
+- Async tests use `kotlinx-coroutines-test` (`runTest`).
+- Storage tests create a temp `WorkoutStore` (`Files.createTempDirectory(...)`). Sync tests use an
+  in-memory `RemoteStorage` (`FakeRemote` in `SyncEngineTest.kt`).
+- `app/src/test/resources/fixtures/` holds markdown samples for `MarkdownImporterTest`.
+
+Run `./gradlew :app:testDebugUnitTest` after any change to data, sync, import, or AI code.
+
+## Conventions
+
+- Kotlin official style; 4-space indent, trailing commas are common.
+- UI state is exposed as immutable `StateFlow`; mutating code stays in the ViewModel/Repository,
+  not in composables.
+- Prefer pure helper objects (`RestTimes`, `ProgressDigest`, `HistoryCalc`) for logic that can be
+  unit-tested without Android.
+- Do **not** commit `local.properties`, build output, signing keys, or `.env`-style files; they are
+  covered by `.gitignore`.

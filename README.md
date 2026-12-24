@@ -6,7 +6,7 @@ An Android workout app with:
 
 - **Workout programs** stored on-device as JSON (`filesDir/starreacher/workouts/<id>.json`).
 - **Markdown import** for hand-written workout notes (per-set checklists and one-line-per-exercise lists).
-- **Backup sync over FTP(S) or SMB/SMB2/3** — the device keeps its data; deletions are not propagated, the remote acts as a backup. Settings are synced too (without secrets). If the remote copy of a file is newer, it is imported to the device.
+- **Backup sync over FTP(S) or SMB/SMB2/3** — the device is the primary store and the remote acts as a backup. Settings are synced too (without secrets). If the remote copy of a file is newer, it is imported to the device. Deleting a program, session or photo deletes the remote copy too, unless that remote copy was edited since the last sync (then the edited one wins and is pulled back down). Up to 3 weekly `backups/starreacher-<year>-W<week>.zip` archives are kept on the remote.
 - **AI coach** over any OpenAI-compatible chat API (default: Venice.ai), able to edit the selected program, create new programs, and import markdown.
 
 ## Build
@@ -100,6 +100,60 @@ Photos are managed behind the photo icon on the main screen: pick from the galle
 1280px, EXIF rotation fixed), label them with body weight/notes, delete them. They live in
 `photos/<id>.jpg` + `photos/<id>.json` and are included in FTP/SMB backup sync.
 
+## Sound effects
+
+Every sound is a file in `app/src/main/res/raw/`. Replace the matching file (keep the resource
+name; any format `SoundPool` supports — `.wav`, `.mp3`, `.ogg` — is fine, just don't keep two
+files with the same base name) and rebuild. No code change required.
+
+| File | Plays when |
+| --- | --- |
+| `sfx_checkpoint.wav` | a set is marked done |
+| `sfx_rest_done.wav` | the rest timer runs out |
+| `sfx_finish_full.wav` | a workout ends with every planned set completed |
+| `sfx_finish_partial.wav` | a workout ends early or with sets left over |
+
+Keep each clip to a second or two. They are loaded once into a `SoundPool`
+(`notify/Sfx.kt`) using `AudioAttributes.USAGE_GAME`, so they play on the media stream, follow
+media volume, and are picked up by `scrcpy --audio-source=playback` when mirroring an emulator.
+Each one has its own switch in Settings → Workout mode.
+
+The checked-in files are synthesized placeholders (a retro arpeggio, a two-strike bell, and two
+spoken announcer lines). Any real clips you want to use are yours to supply — drop them in.
+
+## In-app updates
+
+Settings → **Updates** (or the *Check for updates* button) reads the published releases from
+`github.com/aerodevxp/StarReacher` via the GitHub API and offers the newest release whose version
+is higher than the running `versionName` (a stable release beats a pre-release of the same number;
+releases without an `.apk` asset or a version number are ignored). *Install* downloads the APK into
+the app cache, shares it through a `FileProvider` (`com.starreacher.app.updates`), and hands it to
+the system package installer — the first time, Android may ask you to allow **install unknown apps**
+for Star Reacher.
+
+To publish a release: tag it with a version (e.g. `v0.3.0`), set the release name to the same
+version, and attach the built APK as an asset. Drafts and releases with no `.apk` are skipped.
+
+## Releasing
+
+Pushing a `v*` tag triggers `.github/workflows/release.yml`: it runs the unit tests, builds the
+debug APK, and creates (or updates) a GitHub release with `starreacher-<version>.apk` attached.
+That release is what the in-app updater (Settings → Updates) checks for.
+
+```bash
+scripts/release.sh              # bump minor, tag and push -> CI publishes the APK
+scripts/release.sh 0.3.1        # explicit version
+scripts/release.sh 0.4.0-alpha  # pre-release (published as a GitHub pre-release)
+scripts/release.sh --dry-run    # preview only
+```
+
+The workflow refuses a tag whose name does not match `versionName` in `app/build.gradle.kts`.
+CI signs with the same debug keystore as local builds (`keystore/debug.keystore` — the public
+Android debug key, password `android`) so the published APK installs over an existing install;
+Android and the in-app updater both reject APKs signed by a different key. If you ever rotate
+to another key, put its base64 in the repository secret `DEBUG_KEYSTORE_BASE64` and it will
+override the committed one.
+
 ## Sync model
 
 Each sync compares three hashes per file: local content, remote content, and the hash recorded at the end of the previous sync (stored in `sync_state.json` on the device).
@@ -110,6 +164,8 @@ Each sync compares three hashes per file: local content, remote content, and the
 | unchanged | changed | download to device |
 | both changed | both changed | newer modification time wins (remote newer → device) |
 | identical | identical | nothing |
+| deleted | unchanged since last sync | delete from remote |
+| deleted | edited remotely | edited remote copy is pulled back to the device |
 
 - `settings.json` is uploaded with `password` and `aiApiKey` blanked out. When a remote settings file is pulled, the blanked secrets are replaced with the device's own.
 - Workout files are plain `WorkoutProgram` JSON; copying one from another device's backup folder is enough to import it.

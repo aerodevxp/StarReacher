@@ -23,6 +23,11 @@ data class AppSettings(
     val autoAdvanceRest: Boolean = true,
     val coachAdviceEnabled: Boolean = true,
     val coachAdviceEverySessions: Int = 2,
+    val restNotificationEnabled: Boolean = true,
+    val restSoundEnabled: Boolean = true,
+    val setSoundEnabled: Boolean = true,
+    val finishSoundEnabled: Boolean = true,
+    val confirmRemoteDeletions: Boolean = true,
     val profile: CoachProfile = CoachProfile(),
 ) {
     val isSmb: Boolean get() = protocol.equals("SMB", ignoreCase = true)
@@ -41,4 +46,5 @@ data class SyncState(
     val lastSyncAt: Long = 0L,
     val lastMessage: String = "",
     val fileHashes: Map<String, String> = emptyMap(),
+    val lastBackupWeek: String = "",
 )

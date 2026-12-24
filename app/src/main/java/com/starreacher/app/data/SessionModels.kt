@@ -30,6 +30,22 @@ data class SessionExercise(
 @Serializable
 enum class SessionPhase { WORKING, RESTING, TRANSITION, FINISHED }
 
+/**
+ * Why an exercise was skipped. [NOT_TODAY] means the user is deliberately not training it today
+ * and must write a reason; [MACHINE_OCCUPIED] is a logistics skip with an optional note.
+ */
+@Serializable
+enum class SkipReason { NOT_TODAY, MACHINE_OCCUPIED }
+
+@Serializable
+data class SkipRecord(
+    val exerciseName: String = "",
+    val exerciseId: String = "",
+    val reason: SkipReason = SkipReason.MACHINE_OCCUPIED,
+    val note: String = "",
+    val at: Long = 0L,
+)
+
 data class UpcomingSet(
     val exerciseName: String,
     val setId: String,
@@ -70,6 +86,8 @@ data class WorkoutSession(
     val finishedAt: Long = 0L,
     val autoAdvance: Boolean = true,
     val skipped: List<String> = emptyList(),
+    val skipRecords: List<SkipRecord> = emptyList(),
+    val note: String = "",
 ) {
     val currentExercise: SessionExercise? get() = exercises.getOrNull(exerciseIndex)
     val currentSet: SessionSet? get() = currentExercise?.sets?.getOrNull(setIndex)
@@ -105,7 +123,7 @@ data class WorkoutSession(
         val updatedEx = ex.copy(sets = ex.sets.toMutableList().also { it[sIdx] = doneSet })
         val updatedExercises = exercises.toMutableList().also { it[exIdx] = updatedEx }
 
-        val nextSetIdx = updatedEx.sets.indexOfFirst { !it.completed }
+        val nextSetIdx = updatedEx.sets.indices.firstOrNull { it > sIdx && !updatedEx.sets[it].completed } ?: -1
         if (nextSetIdx >= 0) {
             val restMs = updatedEx.restMs()
             return copy(
@@ -191,13 +209,30 @@ data class WorkoutSession(
         )
     }
 
-    fun skipExercise(now: Long): WorkoutSession {
+    fun skipExercise(
+        now: Long,
+        reason: SkipReason = SkipReason.MACHINE_OCCUPIED,
+        note: String = "",
+    ): WorkoutSession {
         val exIdx = exerciseIndex
-        val name = exercises.getOrNull(exIdx)?.name.orEmpty()
+        val exercise = exercises.getOrNull(exIdx)
+        val name = exercise?.name.orEmpty()
         val next = exercises.withIndex().firstOrNull { (i, e) ->
             i > exIdx && e.sets.any { !it.completed }
         }
         val skippedNames = if (name.isNotBlank() && !skipped.contains(name)) skipped + name else skipped
+        val records = if (exercise == null) {
+            skipRecords
+        } else {
+            skipRecords.filterNot { it.exerciseName.equals(name, ignoreCase = true) } +
+                SkipRecord(
+                    exerciseName = name.ifBlank { "Exercise" },
+                    exerciseId = exercise.id,
+                    reason = reason,
+                    note = note.trim().take(300),
+                    at = now,
+                )
+        }
         if (next == null) {
             return copy(
                 phase = SessionPhase.FINISHED,
@@ -206,10 +241,11 @@ data class WorkoutSession(
                 restTotalMs = 0L,
                 finishedAt = now,
                 skipped = skippedNames,
+                skipRecords = records,
             )
         }
-        val (index, exercise) = next
-        val firstSet = exercise.sets.indexOfFirst { !it.completed }.coerceAtLeast(0)
+        val (index, nextExercise) = next
+        val firstSet = nextExercise.sets.indexOfFirst { !it.completed }.coerceAtLeast(0)
         return copy(
             exerciseIndex = index,
             setIndex = firstSet,
@@ -218,7 +254,24 @@ data class WorkoutSession(
             restStartedAt = null,
             restTotalMs = 0L,
             skipped = skippedNames,
+            skipRecords = records,
         )
+    }
+
+    /** Reorders exercises for this session only; the saved program keeps its original order. */
+    fun moveExercise(fromIndex: Int, toIndex: Int): WorkoutSession {
+        if (isFinished) return this
+        if (fromIndex !in exercises.indices || toIndex !in exercises.indices) return this
+        if (fromIndex == toIndex) return this
+        val currentId = currentExercise?.id
+        val reordered = exercises.toMutableList()
+        val moved = reordered.removeAt(fromIndex)
+        reordered.add(toIndex, moved)
+        val newIndex = currentId
+            ?.let { id -> reordered.indexOfFirst { it.id == id } }
+            ?.takeIf { it >= 0 }
+            ?: exerciseIndex.coerceIn(0, reordered.lastIndex)
+        return copy(exercises = reordered, exerciseIndex = newIndex)
     }
 
     fun addSet(): WorkoutSession {
@@ -272,6 +325,41 @@ data class WorkoutSession(
             else e.copy(sets = e.sets.map { s -> if (s.id == set.id) set else s })
         },
     )
+
+    /** Jumps directly to any set from the session tree. Going back reopens the target set. */
+    fun jumpToSet(exerciseIdx: Int, setIdx: Int, reopen: Boolean): WorkoutSession {
+        if (isFinished) return this
+        val ex = exercises.getOrNull(exerciseIdx) ?: return this
+        val target = ex.sets.getOrNull(setIdx) ?: return this
+        val updatedExercises = if (reopen && target.completed) {
+            exercises.toMutableList().also { list ->
+                list[exerciseIdx] = ex.copy(
+                    sets = ex.sets.toMutableList().also { sets ->
+                        sets[setIdx] = target.copy(completed = false, completedAt = 0L)
+                    },
+                )
+            }
+        } else {
+            exercises
+        }
+        return copy(
+            exercises = updatedExercises,
+            exerciseIndex = exerciseIdx,
+            setIndex = setIdx,
+            phase = SessionPhase.WORKING,
+            restRemainingMs = 0L,
+            restStartedAt = null,
+            restTotalMs = 0L,
+            finishedAt = 0L,
+        )
+    }
+
+    fun updateExerciseNotes(exerciseId: String, notes: String): WorkoutSession = copy(
+        exercises = exercises.map { e -> if (e.id == exerciseId) e.copy(notes = notes) else e },
+    )
+
+    /** Workout-level note typed during the session; carried into history and coach prompts. */
+    fun updateNote(note: String): WorkoutSession = copy(note = note)
 
     fun forceFinish(now: Long): WorkoutSession {
         if (isFinished) return this

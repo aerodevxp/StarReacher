@@ -82,4 +82,17 @@ class SmbRemoteStorage(private val settings: AppSettings) : RemoteStorage {
             throw IOException("SMB: upload failed for $name (${e.message})", e)
         }
     }
+
+    override suspend fun delete(name: String): Boolean = withContext(Dispatchers.IO) {
+        val f = file(name)
+        if (!f.exists()) return@withContext true
+        runCatching { f.delete() }.isSuccess
+    }
+
+    override suspend fun listBackups(): List<String> = withContext(Dispatchers.IO) {
+        val dir = file("backups/")
+        if (!dir.exists()) return@withContext emptyList()
+        val children = dir.listFiles() ?: return@withContext emptyList()
+        children.filter { !it.isDirectory }.map { "backups/" + it.name.trimEnd('/') }
+    }
 }

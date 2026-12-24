@@ -86,6 +86,17 @@ class FtpRemoteStorage(private val settings: AppSettings) : RemoteStorage {
         if (!ok) throw IOException("FTP: upload failed for $name (${client.replyString.trim()})")
     }
 
+    override suspend fun delete(name: String): Boolean = withContext(Dispatchers.IO) {
+        val (dir, file) = split(name)
+        enter(dir)
+        client.deleteFile(file)
+    }
+
+    override suspend fun listBackups(): List<String> = withContext(Dispatchers.IO) {
+        enter("backups")
+        entries("backups/").map { it.name }
+    }
+
     override fun close() {
         runCatching {
             if (connected) {

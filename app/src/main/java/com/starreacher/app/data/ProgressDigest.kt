@@ -41,7 +41,17 @@ object ProgressDigest {
             bits += if (e.sets.size == 1) "1 set" else "${e.sets.size} sets"
             if (e.volume > 0) bits += String.format(Locale.US, "%,.0f lbs volume", e.volume)
             if (e.prCount > 0) bits += "${e.prCount} PR${if (e.prCount > 1) "s" else ""}"
-            if (e.skipped.isNotEmpty()) bits += "skipped ${e.skipped.joinToString(", ")}"
+            if (e.skipped.isNotEmpty()) {
+                val withReason = e.skipRecords.map { rec ->
+                    val label = when (rec.reason) {
+                        SkipReason.NOT_TODAY -> "not doing it today"
+                        SkipReason.MACHINE_OCCUPIED -> "machine occupied"
+                    }
+                    "${rec.exerciseName} ($label)"
+                }
+                bits += "skipped " + (withReason.ifEmpty { e.skipped }).joinToString(", ")
+            }
+            if (e.note.isNotBlank()) bits += "note: ${e.note.take(80)}"
             sb.append("- ${bits.joinToString(" · ")}\n")
         }
 

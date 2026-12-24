@@ -9,6 +9,8 @@ import com.starreacher.app.data.Exercise
 import com.starreacher.app.data.HistoryEntry
 import com.starreacher.app.data.HistorySet
 import com.starreacher.app.data.SetEntry
+import com.starreacher.app.data.SkipReason
+import com.starreacher.app.data.SkipRecord
 import com.starreacher.app.data.WorkoutDay
 import com.starreacher.app.data.WorkoutProgram
 import kotlinx.coroutines.test.runTest
@@ -39,6 +41,7 @@ class CoachAdvisorTest {
         finishedAt: Long = 1_700_000_000_000L,
         sets: List<HistorySet> = defaultSets(),
         skipped: List<String> = emptyList(),
+        skipRecords: List<SkipRecord> = emptyList(),
         advice: String = "",
     ) = HistoryEntry(
         id = id,
@@ -50,6 +53,7 @@ class CoachAdvisorTest {
         finishedAt = finishedAt,
         sets = sets,
         skipped = skipped,
+        skipRecords = skipRecords,
         advice = advice,
     )
 
@@ -94,6 +98,36 @@ class CoachAdvisorTest {
         assertTrue(prompt.contains("Skipped: Tricep Pushdowns"))
         assertTrue(prompt.contains("notes: go up 160"))
         assertFalse(prompt.contains("PR"))
+    }
+
+    @Test
+    fun promptExplainsSkipReasons() {
+        val advisor = CoachAdvisor(RecorderClient("x"))
+        val entry = session(
+            skipped = listOf("Bench", "Leg Curls"),
+            skipRecords = listOf(
+                SkipRecord(
+                    exerciseName = "Bench",
+                    exerciseId = "e1",
+                    reason = SkipReason.NOT_TODAY,
+                    note = "left shoulder pain",
+                    at = 1L,
+                ),
+                SkipRecord(
+                    exerciseName = "Leg Curls",
+                    exerciseId = "e2",
+                    reason = SkipReason.MACHINE_OCCUPIED,
+                    note = "",
+                    at = 2L,
+                ),
+            ),
+        )
+        val prompt = advisor.buildPrompt(entry, emptyList(), null)
+        assertTrue(
+            prompt.contains(
+                "Skipped: Bench (not doing it today: left shoulder pain); Leg Curls (machine occupied)"
+            )
+        )
     }
 
     @Test

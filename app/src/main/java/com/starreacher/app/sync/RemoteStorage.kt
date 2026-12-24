@@ -10,6 +10,13 @@ interface RemoteStorage : AutoCloseable {
     suspend fun list(): List<RemoteEntry>
     suspend fun read(name: String): ByteArray?
     suspend fun write(name: String, bytes: ByteArray)
+
+    /** Removes a file. Returns false when the remote does not support deletion. */
+    suspend fun delete(name: String): Boolean = false
+
+    /** Full names of the files in the flat `backups/` folder. */
+    suspend fun listBackups(): List<String> = emptyList()
+
     override fun close() {}
 }
 

@@ -1,8 +1,10 @@
 package com.starreacher.app.ui
 
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.graphics.Color
 
 // Night-sky palette: deep navy, starlight gold, cold star blue. Text is pure white so nothing
@@ -34,5 +36,7 @@ private val DarkScheme = darkColorScheme(
 
 @Composable
 fun StarReacherTheme(content: @Composable () -> Unit) {
-    MaterialTheme(colorScheme = DarkScheme, content = content)
+    MaterialTheme(colorScheme = DarkScheme) {
+        CompositionLocalProvider(LocalContentColor provides DarkScheme.onBackground, content = content)
+    }
 }
