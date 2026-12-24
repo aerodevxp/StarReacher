@@ -45,21 +45,18 @@ jobs:
           yes | "$SDKM" --licenses >/dev/null 2>&1 || true
           "$SDKM" 'platforms;android-36' 'build-tools;36.0.0' 'platform-tools'
 
-      # Same keystore as local builds: Android (and the in-app updater) refuse an APK signed
-      # by a different key, so a CI-built APK would otherwise not install over a local one.
-      # keystore/debug.keystore is the public Android *debug* key (password "android"); the
-      # optional repo secret overrides it if you ever rotate to a different key.
-      - name: Restore debug keystore
+      # Gradle signs debug builds with keystore/debug.keystore (the public Android debug key,
+      # password "android"). The optional secret replaces that file in CI only if you rotate keys.
+      - name: Optionally override debug keystore
         env:
           KEYSTORE_B64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
         run: |
-          mkdir -p "$HOME/.android"
-          if [ -n "$KEYSTORE_B64" ]; then
-            printf '%s' "$KEYSTORE_B64" | base64 -d > "$HOME/.android/debug.keystore"
+          if [ -n "${KEYSTORE_B64:-}" ]; then
+            echo "Using DEBUG_KEYSTORE_BASE64 secret instead of the committed keystore"
+            printf '%s' "$KEYSTORE_B64" | base64 -d > keystore/debug.keystore
           else
-            cp keystore/debug.keystore "$HOME/.android/debug.keystore"
+            echo "Using committed keystore/debug.keystore"
           fi
-          chmod 600 "$HOME/.android/debug.keystore"
 
       - name: Unit tests
         run: ./gradlew :app:testDebugUnitTest
@@ -77,6 +74,24 @@ jobs:
           fi
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "Resolved version: $VERSION"
+
+      # Fail loudly if the built APK is not signed with the keystore that is in the repo —
+      # an APK signed by another key can be downloaded by the updater but Android refuses to
+      # install it over an existing install.
+      - name: Verify APK signing identity
+        run: |
+          set -euo pipefail
+          APKSIGNER=$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)
+          KEY_FP=$(keytool -list -keystore keystore/debug.keystore -storepass android -alias androiddebugkey \
+            | sed -n 's/.*SHA-256): //p' | tr -d ':' | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')
+          APK_FP=$("$APKSIGNER" verify --print-certs app/build/outputs/apk/debug/app-debug.apk \
+            | sed -n 's/.*certificate SHA-256 digest: //p' | head -1 | tr -d '[:space:]')
+          echo "keystore SHA-256: $KEY_FP"
+          echo "apk      SHA-256: $APK_FP"
+          if [ -z "$KEY_FP" ] || [ "$KEY_FP" != "$APK_FP" ]; then
+            echo "::error::APK was not signed with keystore/debug.keystore (expected $KEY_FP, got $APK_FP)"
+            exit 1
+          fi
 
       - name: Publish GitHub release
         env:

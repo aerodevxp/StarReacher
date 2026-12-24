@@ -9,6 +9,18 @@ android {
     namespace = "com.starreacher.app"
     compileSdk = 36
 
+    signingConfigs {
+        getByName("debug") {
+            // Committed keystore so local and CI builds share one signing identity. Android (and
+            // the in-app updater) refuse an APK signed by a different key, so CI must not fall
+            // back to a fresh keystore generated in the runner's home directory.
+            storeFile = rootProject.file("keystore/debug.keystore")
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
+        }
+    }
+
     defaultConfig {
         applicationId = "com.starreacher.app"
         minSdk = 26
