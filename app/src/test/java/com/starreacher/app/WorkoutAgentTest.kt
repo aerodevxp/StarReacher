@@ -138,6 +138,30 @@ class WorkoutAgentTest {
     }
 
     @Test
+    fun historyToolCallMessagesAreNotReplayed() = runTest {
+        val staleToolCall = AiToolCall(
+            id = "old-1",
+            function = AiFunctionCall(name = "update_program", arguments = "{}"),
+        )
+        val history = listOf(
+            AiMessage(role = "user", content = "Make front squat 5x5"),
+            AiMessage(role = "assistant", content = null, toolCalls = listOf(staleToolCall)),
+            AiMessage(role = "tool", toolCallId = "old-1", content = "Saved"),
+            AiMessage(role = "assistant", content = "Done, front squat is 5x5."),
+        )
+        val client = ScriptedClient(mutableListOf(AiMessage(role = "assistant", content = "Anything else?")))
+        val host = FakeHost(program())
+        WorkoutAgent(client, host).send(history, host.program!!.id, "Now make it 4x6")
+
+        val sent = client.seen.first()
+        // system + user + assistant(plain) + new user — no tool-call assistant, no tool messages
+        assertEquals(4, sent.size)
+        assertEquals(listOf("system", "user", "assistant", "user"), sent.map { it.role })
+        assertTrue(sent.none { it.toolCalls != null })
+        assertEquals("Now make it 4x6", sent.last().content)
+    }
+
+    @Test
     fun unknownToolReportsErrorWithoutCrashing() = runTest {
         val toolCall = AiToolCall(
             id = "call-3",

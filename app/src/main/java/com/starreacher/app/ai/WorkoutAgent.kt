@@ -45,7 +45,14 @@ class WorkoutAgent(
         val program = host.currentProgram()
         val conversation = mutableListOf<AiMessage>()
         conversation += AiMessage(role = "system", content = systemPrompt(program, programId))
-        conversation += history.filter { it.role == "user" || it.role == "assistant" }
+        // Replay only plain user/assistant turns. Assistant messages that carried tool calls are
+        // dropped because their tool replies are not part of the replayable history, and an
+        // OpenAI-compatible API rejects a tool-call message with no matching tool response.
+        conversation += history.filter {
+            (it.role == "user" || it.role == "assistant") &&
+                it.toolCalls.isNullOrEmpty() &&
+                !it.content.isNullOrBlank()
+        }
         conversation += AiMessage(role = "user", content = userText)
 
         var changed = false

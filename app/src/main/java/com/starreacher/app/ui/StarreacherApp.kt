@@ -517,7 +517,7 @@ private fun ExerciseCard(
                     Column(Modifier.weight(1f).padding(vertical = 2.dp)) {
                         val parts = listOfNotNull(
                             set.label.takeIf { it.isNotBlank() },
-                            set.weight.takeIf { it.isNotBlank() }?.let { "$it lbs" },
+                            set.weight.takeIf { it.isNotBlank() }?.let { formatWeight(it) },
                             set.reps.takeIf { it.isNotBlank() }?.let { "× $it" },
                         )
                         val main = if (parts.isEmpty()) "Tap to edit" else parts.joinToString(" ")
@@ -848,6 +848,13 @@ private fun ChatScreen(vm: StarreacherViewModel, snackbar: SnackbarHostState) {
             }
         }
     }
+}
+
+/** Appends " lbs" only for bare numeric weights; leaves "160lbs", "BW", "plate10" etc. alone. */
+private fun formatWeight(weight: String): String {
+    val w = weight.trim()
+    val numeric = Regex("""^~?\d+(?:\.\d+)?(?:\s*[-–]\s*\d+)?$""").matches(w)
+    return if (numeric) "$w lbs" else w
 }
 
 private fun formatTime(millis: Long): String =
