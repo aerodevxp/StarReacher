@@ -7,7 +7,7 @@ An Android workout app with:
 - **Workout programs** stored on-device as JSON (`filesDir/starreacher/workouts/<id>.json`).
 - **Markdown import** for hand-written workout notes (per-set checklists and one-line-per-exercise lists).
 - **Backup sync over FTP(S) or SMB/SMB2/3** — the device is the primary store and the remote acts as a backup. Settings are synced too (without secrets). If the remote copy of a file is newer, it is imported to the device. Deleting a program, session or photo deletes the remote copy too, unless that remote copy was edited since the last sync (then the edited one wins and is pulled back down). Up to 3 weekly `backups/starreacher-<year>-W<week>.zip` archives are kept on the remote.
-- **AI coach** over any OpenAI-compatible chat API (default: Venice.ai), able to edit the selected program, create new programs, and import markdown.
+- **AI coach** over any OpenAI-compatible chat API (default: Venice.ai), able to edit the selected program, create new programs, and import markdown. Settings loads the endpoint's model list (`GET /models`) the first time it opens (and *Fetch models* refreshes it) so you can pick a model instead of typing its name.
 
 ## Build
 
@@ -56,6 +56,20 @@ Extras that come with it:
 
 History (`history/*.json`) and the active session are included in backup sync, so sessions recorded
 on another device merge in on the next sync like programs do.
+
+## Building a program by hand
+
+Tap **+** on the programs screen and leave the markdown field empty to start an empty program, then
+build it up on the program screen:
+
+- **Add day** appends a day, **Add exercise** takes the name, **set count**, and optional scheme
+  (`4×6-8`), rest (`2-3 min`) and notes. The set count is clamped to 1-20 and pre-creates
+  `Set 1` ... `Set N`.
+- On an exercise card, **− Set** / **+ Set** grow or shrink the set list. Growing appends fresh
+  sets; shrinking drops from the end; surviving sets keep their weight, reps and notes and are
+  never renumbered.
+- The pencil on an exercise card edits its name, scheme, rest and notes; tap a set to edit its
+  weight, reps and note.
 
 ## Coach notes
 
@@ -115,6 +129,11 @@ screen.
   height), otherwise Settings -> *Profile and goals* -> *Body weight* / *Height*, parsed from
   `82 kg` / `180 lbs` / `5'11` / `180 cm`. Without a weight the screen shows `-` instead of
   inventing a number.
+- **GPS auto-distance** - tick *Auto-track distance (GPS)* before starting and the kilometres are
+  measured from location fixes (platform `LocationManager`, no map or network needed). Fixes less
+  accurate than 60 m are dropped, sub-3 m jitter is ignored, and jumps faster than 20 m/s or gaps
+  over 60 s re-anchor instead of adding distance. Needs the location permission; distance stays
+  manual if it is denied.
 - **Manual entries** - the + in the top bar adds a run timed elsewhere (duration, distance, note).
 - Finished runs live in `cardio/<id>.json` and sync with the rest of the data.
 
@@ -132,10 +151,13 @@ Body measurements every few weeks, behind the **Check-ups** card on the main scr
   update.
 - Saving a check-up with a weight also updates the profile body weight, so the AI coach, the
   calorie estimate and the program planner stay in step.
+- **Photo** - the check-up dialog can *Take picture* (camera, via a `FileProvider` cache path) or
+  *Choose* from the gallery. It is stored as a progress photo sharing the check-up id and linked
+  through `Checkup.photoId`.
 - **Progress graph** - pick Weight / Body fat % / Resting HR / Waist to plot check-ups over time,
-  with high/low value ticks on the left and the first/last dates under the baseline. When a
-  progress photo was taken within 7 days of a check-up, that point is drawn as the photo instead
-  of a dot. Check-up rows also show BMI when both weight and height parse.
+  with high/low value ticks on the left and the first/last dates under the baseline. A check-up
+  photo is pinned to its point; otherwise the nearest progress photo within 7 days is drawn
+  instead of the dot. Check-up rows also show BMI when both weight and height parse.
 
 ## Sound effects
 
@@ -160,7 +182,9 @@ spoken announcer lines). Any real clips you want to use are yours to supply — 
 
 ## In-app updates
 
-Settings → **Updates** (or the *Check for updates* button) reads the published releases from
+On app start the app silently checks once for a newer release (Settings → *Check for updates on
+app start*, on by default) and shows it under Updates when available. Settings → **Updates** (or
+the *Check for updates* button) reads the published releases from
 `github.com/aerodevxp/StarReacher` via the GitHub API and offers the newest release whose version
 is higher than the running `versionName` (a stable release beats a pre-release of the same number;
 releases without an `.apk` asset or a version number are ignored). *Install* downloads the APK into

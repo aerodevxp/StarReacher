@@ -13,12 +13,15 @@ import com.starreacher.app.StarReacherApplication
 import com.starreacher.app.update.UpdateInfo
 import com.starreacher.app.update.Updater
 import com.starreacher.app.ai.AiMessage
+import com.starreacher.app.ai.AiModelOption
+import com.starreacher.app.ai.ModelCatalog
 import com.starreacher.app.ai.CoachCadence
 import com.starreacher.app.ai.PlanRequest
 import com.starreacher.app.ai.PlannerPhoto
 import com.starreacher.app.data.AppRepository
 import com.starreacher.app.data.ActiveCardio
 import com.starreacher.app.data.AppSettings
+import com.starreacher.app.data.Exercise
 import com.starreacher.app.data.CardioCalc
 import com.starreacher.app.data.CardioEntry
 import com.starreacher.app.data.Checkup
@@ -26,6 +29,7 @@ import com.starreacher.app.data.HealthBaseline
 import com.starreacher.app.data.HealthCalc
 import com.starreacher.app.data.HistoryEntry
 import com.starreacher.app.data.PhotoProcessing
+import com.starreacher.app.data.ProgramEdit
 import com.starreacher.app.data.ProgressPhoto
 import com.starreacher.app.data.SessionPhase
 import com.starreacher.app.data.SkipReason
@@ -35,7 +39,9 @@ import com.starreacher.app.data.WorkoutDay
 import com.starreacher.app.data.WorkoutProgram
 import com.starreacher.app.data.WorkoutSession
 import com.starreacher.app.data.createSession
+import com.starreacher.app.data.TrackMath
 import com.starreacher.app.data.newId
+import com.starreacher.app.location.LocationTracker
 import com.starreacher.app.notify.CheckupReminder
 import com.starreacher.app.notify.CheckupScheduler
 import com.starreacher.app.notify.RestNotifier
@@ -133,6 +139,15 @@ class StarReacherViewModel(app: Application) : AndroidViewModel(app) {
     private val _updateStatus = MutableStateFlow("")
     val updateStatus: StateFlow<String> = _updateStatus.asStateFlow()
 
+    private val _aiModels = MutableStateFlow<List<AiModelOption>>(emptyList())
+    val aiModels: StateFlow<List<AiModelOption>> = _aiModels.asStateFlow()
+
+    private val _modelsBusy = MutableStateFlow(false)
+    val modelsBusy: StateFlow<Boolean> = _modelsBusy.asStateFlow()
+
+    private val _modelsStatus = MutableStateFlow("")
+    val modelsStatus: StateFlow<String> = _modelsStatus.asStateFlow()
+
     /** Files removed on this device that are still on the backup server, awaiting confirmation. */
     private val _pendingDeletions = MutableStateFlow<List<String>>(emptyList())
     val pendingDeletions: StateFlow<List<String>> = _pendingDeletions.asStateFlow()
@@ -140,6 +155,8 @@ class StarReacherViewModel(app: Application) : AndroidViewModel(app) {
     private var seededSetId: String? = null
     private var chatHistory: List<AiMessage> = emptyList()
     private var lastRestNotificationSecond: Long = -1L
+    private var locationTracker: LocationTracker? = null
+    private var autoModelsAttempted = false
 
     init {
         viewModelScope.launch {
@@ -155,6 +172,8 @@ class StarReacherViewModel(app: Application) : AndroidViewModel(app) {
             }
             maybeRemindCheckup()
             scheduleCheckupReminder(effective)
+            autoCheckUpdate(effective)
+            if (repo.activeCardio.value?.autoTrack == true) startGpsTracking()
         }
         // Hourly check-up reminder check.
         viewModelScope.launch {
@@ -215,6 +234,11 @@ class StarReacherViewModel(app: Application) : AndroidViewModel(app) {
                 if (s != null) _clock.value = System.currentTimeMillis()
             }
         }
+    }
+
+    override fun onCleared() {
+        stopGpsTracking()
+        super.onCleared()
     }
 
     fun clearMessage() {
@@ -293,17 +317,65 @@ class StarReacherViewModel(app: Application) : AndroidViewModel(app) {
         updateProgram(program.copy(days = program.days + WorkoutDay(title = "Day ${program.days.size + 1}")))
     }
 
-    fun addExercise(dayId: String, name: String) {
+    fun addExercise(
+        dayId: String,
+        name: String,
+        setCount: Int = 3,
+        scheme: String = "",
+        rest: String = "",
+        notes: String = "",
+    ) {
         val program = _openProgram.value ?: return
         val updated = program.copy(days = program.days.map { d ->
             if (d.id != dayId) d else d.copy(
-                exercises = d.exercises + com.starreacher.app.data.Exercise(
+                exercises = d.exercises + Exercise(
                     name = name,
-                    sets = listOf(
-                        SetEntry(label = "Set 1"), SetEntry(label = "Set 2"), SetEntry(label = "Set 3"),
-                    ),
+                    scheme = scheme.trim(),
+                    rest = rest.trim(),
+                    notes = notes.trim(),
+                    sets = ProgramEdit.newSets(setCount),
                 )
             )
+        })
+        updateProgram(updated)
+    }
+
+    /** Grows or shrinks an exercise's set list to [count]; existing sets keep their values. */
+    fun setSetCount(exerciseId: String, count: Int) {
+        mutateExercise(exerciseId) { it.copy(sets = ProgramEdit.resizeSets(it.sets, count)) }
+    }
+
+    /** Adds a single set at the end of an exercise, using the last set as a template. */
+    fun addSetToExercise(exerciseId: String) {
+        mutateExercise(exerciseId) { ex ->
+            val last = ex.sets.lastOrNull()
+            val next = SetEntry(
+                label = "Set ${ex.sets.size + 1}",
+                weight = last?.weight.orEmpty(),
+                reps = last?.reps.orEmpty(),
+            )
+            ex.copy(sets = ex.sets + next)
+        }
+    }
+
+    /** Removes the last set of an exercise; the last remaining set stays. */
+    fun removeSetFromExercise(exerciseId: String) {
+        mutateExercise(exerciseId) { ex ->
+            if (ex.sets.size <= ProgramEdit.MIN_SETS) ex else ex.copy(sets = ex.sets.dropLast(1))
+        }
+    }
+
+    /** Edits an exercise's metadata (name, scheme, rest, notes). */
+    fun updateExercise(exerciseId: String, updated: Exercise) {
+        mutateExercise(exerciseId) { updated }
+    }
+
+    private fun mutateExercise(exerciseId: String, transform: (Exercise) -> Exercise) {
+        val program = _openProgram.value ?: return
+        val updated = program.copy(days = program.days.map { d ->
+            d.copy(exercises = d.exercises.map { e ->
+                if (e.id != exerciseId) e else transform(e)
+            })
         })
         updateProgram(updated)
     }
@@ -411,6 +483,45 @@ class StarReacherViewModel(app: Application) : AndroidViewModel(app) {
         _pendingDeletions.value = emptyList()
     }
 
+    /** Loads the text models the endpoint offers so the user can pick one instead of typing it. */
+    fun fetchModels(
+        baseUrl: String = repo.settings.value.aiBaseUrl,
+        apiKey: String = repo.settings.value.aiApiKey,
+        silentOnError: Boolean = false,
+    ) {
+        if (_modelsBusy.value) return
+        viewModelScope.launch {
+            _modelsBusy.value = true
+            _modelsStatus.value = if (silentOnError) "" else "Fetching models…"
+            try {
+                val models = ModelCatalog.fetch(baseUrl, apiKey)
+                _aiModels.value = models
+                _modelsStatus.value = "${models.size} model${if (models.size == 1) "" else "s"} available"
+            } catch (e: Exception) {
+                _aiModels.value = emptyList()
+                _modelsStatus.value = if (silentOnError) "" else
+                    "Couldn't fetch models: ${e.message ?: e.javaClass.simpleName}"
+            } finally {
+                _modelsBusy.value = false
+            }
+        }
+    }
+
+    /**
+     * Auto-loads the model list the first time Settings opens in this session, so the user can
+     * pick a model without hunting for its name. Failures stay quiet here — the explicit
+     * "Fetch models" button reports them.
+     */
+    fun autoFetchModelsIfNeeded(
+        baseUrl: String = repo.settings.value.aiBaseUrl,
+        apiKey: String = repo.settings.value.aiApiKey,
+    ) {
+        if (autoModelsAttempted || _modelsBusy.value || _aiModels.value.isNotEmpty()) return
+        if (baseUrl.isBlank()) return
+        autoModelsAttempted = true
+        fetchModels(baseUrl, apiKey, silentOnError = true)
+    }
+
     // ---- self-update -------------------------------------------------------------------
 
     fun checkForUpdate() {
@@ -431,6 +542,20 @@ class StarReacherViewModel(app: Application) : AndroidViewModel(app) {
                 _updateStatus.value = "Couldn't check: ${e.message ?: e.javaClass.simpleName}"
             } finally {
                 _updateBusy.value = false
+            }
+        }
+    }
+
+    /** Silent release check when the app starts so a new version shows up under Settings -> Updates. */
+    private fun autoCheckUpdate(settings: AppSettings) {
+        if (!settings.autoCheckUpdates) return
+        viewModelScope.launch {
+            runCatching {
+                val info = Updater.check(BuildConfig.VERSION_NAME)
+                if (info != null) {
+                    _updateInfo.value = info
+                    _updateStatus.value = "Update available: ${info.version}"
+                }
             }
         }
     }
@@ -815,13 +940,78 @@ class StarReacherViewModel(app: Application) : AndroidViewModel(app) {
     fun healthBaseline(): HealthBaseline =
         HealthCalc.resolve(repo.settings.value.profile, repo.checkups.value)
 
-    fun startCardio(kind: String = "Run") {
+    fun startCardio(kind: String = "Run", autoTrack: Boolean = false) {
         if (repo.activeCardio.value != null) return
         viewModelScope.launch {
             repo.persistActiveCardio(
-                ActiveCardio(startedAt = System.currentTimeMillis(), distanceKm = 0.0, kind = kind),
+                ActiveCardio(
+                    startedAt = System.currentTimeMillis(),
+                    distanceKm = 0.0,
+                    kind = kind,
+                    autoTrack = autoTrack,
+                ),
             )
             _clock.value = System.currentTimeMillis()
+            if (autoTrack) startGpsTracking()
+        }
+    }
+
+    /** Turns GPS distance tracking on or off for the run in progress. */
+    fun updateCardioAutoTrack(enabled: Boolean) {
+        val active = repo.activeCardio.value ?: return
+        viewModelScope.launch {
+            repo.persistActiveCardio(active.copy(autoTrack = enabled))
+            if (enabled) startGpsTracking() else stopGpsTracking()
+        }
+    }
+
+    /**
+     * Starts streaming location fixes for the active run. Needs the location permission and an
+     * enabled provider; otherwise it reports why and leaves distance manual.
+     */
+    fun startGpsTracking() {
+        val tracker = locationTracker ?: LocationTracker(getApplication()) { lat, lon, at, accuracy ->
+            onGpsFix(lat, lon, at, accuracy)
+        }.also { locationTracker = it }
+        if (!tracker.hasPermission()) {
+            _message.value = "Location permission needed for GPS distance"
+            return
+        }
+        if (!tracker.isProviderReady()) {
+            _message.value = "Location is off — distance stays manual"
+            return
+        }
+        tracker.start()
+    }
+
+    fun stopGpsTracking() {
+        locationTracker?.stop()
+    }
+
+    /** Accumulates an accepted fix into the active run; jitter and jumps are filtered by [TrackMath]. */
+    private fun onGpsFix(lat: Double, lon: Double, at: Long, accuracyM: Double) {
+        val active = repo.activeCardio.value ?: return
+        if (!active.autoTrack) return
+        val decision = TrackMath.decide(
+            prevLat = active.lastLat,
+            prevLon = active.lastLon,
+            prevAt = active.lastFixAt,
+            lat = lat,
+            lon = lon,
+            at = at,
+            accuracyM = accuracyM,
+        )
+        if (!decision.moveAnchor && decision.addMetres <= 0.0) return
+        val km = active.distanceKm + decision.addMetres / 1000.0
+        viewModelScope.launch {
+            repo.persistActiveCardio(
+                active.copy(
+                    distanceKm = km,
+                    lastLat = if (decision.moveAnchor) lat else active.lastLat,
+                    lastLon = if (decision.moveAnchor) lon else active.lastLon,
+                    lastFixAt = if (decision.moveAnchor) at else active.lastFixAt,
+                ),
+            )
         }
     }
 
@@ -856,6 +1046,7 @@ class StarReacherViewModel(app: Application) : AndroidViewModel(app) {
             calories = calories,
             weightKg = baseline.weightKg ?: 0.0,
         )
+        stopGpsTracking()
         viewModelScope.launch {
             repo.saveCardio(entry)
             repo.persistActiveCardio(null)
@@ -869,6 +1060,7 @@ class StarReacherViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun discardCardio() {
+        stopGpsTracking()
         viewModelScope.launch {
             repo.persistActiveCardio(null)
             _message.value = "Run discarded"
@@ -913,9 +1105,35 @@ class StarReacherViewModel(app: Application) : AndroidViewModel(app) {
         _screen.value = Screen.Programs
     }
 
-    fun saveCheckup(checkup: Checkup) {
+    /**
+     * Stores [uri] as the check-up's progress photo (replacing an older one) and returns its id,
+     * or null when the image could not be decoded.
+     */
+    private suspend fun saveCheckupPhoto(checkup: Checkup, uri: Uri): String? {
+        val jpeg = withContext(Dispatchers.IO) {
+            PhotoProcessing.loadJpeg(getApplication(), uri)
+        } ?: return null
+        val existing = repo.photos.value.firstOrNull { it.checkupId == checkup.id }
+        val photo = (existing ?: ProgressPhoto(checkupId = checkup.id)).copy(
+            createdAt = checkup.createdAt,
+            weight = checkup.weight.trim().ifBlank { existing?.weight.orEmpty() },
+        )
+        repo.savePhoto(photo, jpeg)
+        return photo.id
+    }
+
+    fun saveCheckup(checkup: Checkup, photoUri: Uri? = null) {
         viewModelScope.launch {
-            repo.saveCheckup(checkup)
+            var saved = checkup
+            if (photoUri != null) {
+                val photoId = saveCheckupPhoto(checkup, photoUri)
+                if (photoId != null) {
+                    saved = saved.copy(photoId = photoId)
+                } else {
+                    _message.value = "Couldn't read that photo"
+                }
+            }
+            repo.saveCheckup(saved)
             // Keep the profile weight in step so the AI coach and calorie estimates don't drift.
             if (checkup.weight.isNotBlank()) {
                 val s = repo.settings.value

@@ -21,6 +21,8 @@ data class Checkup(
     val waist: String = "",
     val chest: String = "",
     val notes: String = "",
+    /** Progress photo attached to this check-up (its file id), or blank when there is none. */
+    val photoId: String = "",
 ) {
     /** Numeric value for one of [HealthCalc.METRICS], or null when it is missing/unparseable. */
     fun metric(name: String): Double? = when (name) {

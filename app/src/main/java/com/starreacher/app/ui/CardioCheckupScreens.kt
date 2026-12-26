@@ -1,7 +1,11 @@
 package com.starreacher.app.ui
 
 import android.Manifest
+import android.content.Context
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -33,6 +37,7 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -78,6 +83,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.Image
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import com.starreacher.app.data.ActiveCardio
 import com.starreacher.app.data.CardioCalc
 import com.starreacher.app.data.CardioEntry
@@ -179,7 +185,16 @@ fun CardioScreen(vm: StarReacherViewModel, snackbar: SnackbarHostState) {
 
 @Composable
 private fun StartCardioCard(vm: StarReacherViewModel) {
+    val context = LocalContext.current
     var kind by remember { mutableStateOf("Run") }
+    var autoTrack by remember { mutableStateOf(false) }
+    val permissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions(),
+    ) { grants ->
+        val granted = grants[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
+            grants[Manifest.permission.ACCESS_COARSE_LOCATION] == true
+        vm.startCardio(kind, autoTrack = granted)
+    }
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp)) {
             Text(
@@ -189,7 +204,7 @@ private fun StartCardioCard(vm: StarReacherViewModel) {
             )
             Spacer(Modifier.height(4.dp))
             Text(
-                "Start the timer, and type the distance when you get back — calories are estimated from the distance, your time and your weight.",
+                "Start the timer and type the distance when you get back — or let GPS measure it. Calories are estimated from the distance, your time and your weight.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -206,9 +221,31 @@ private fun StartCardioCard(vm: StarReacherViewModel) {
                     )
                 }
             }
+            Spacer(Modifier.height(6.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Checkbox(checked = autoTrack, onCheckedChange = { autoTrack = it })
+                Text("Auto-track distance (GPS)", style = MaterialTheme.typography.bodyMedium)
+            }
             Spacer(Modifier.height(10.dp))
             Button(
-                onClick = { vm.startCardio(kind) },
+                onClick = {
+                    val fine = ContextCompat.checkSelfPermission(
+                        context, Manifest.permission.ACCESS_FINE_LOCATION,
+                    ) == PackageManager.PERMISSION_GRANTED
+                    val coarse = ContextCompat.checkSelfPermission(
+                        context, Manifest.permission.ACCESS_COARSE_LOCATION,
+                    ) == PackageManager.PERMISSION_GRANTED
+                    if (autoTrack && !fine && !coarse) {
+                        permissionLauncher.launch(
+                            arrayOf(
+                                Manifest.permission.ACCESS_FINE_LOCATION,
+                                Manifest.permission.ACCESS_COARSE_LOCATION,
+                            ),
+                        )
+                    } else {
+                        vm.startCardio(kind, autoTrack)
+                    }
+                },
                 modifier = Modifier.fillMaxWidth().height(52.dp),
             ) { Text("Start $kind timer") }
         }
@@ -224,9 +261,25 @@ private fun ActiveCardioCard(
     heightCm: Double?,
     weightFrom: String,
 ) {
+    val context = LocalContext.current
+    val gpsPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions(),
+    ) { grants ->
+        val granted = grants[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
+            grants[Manifest.permission.ACCESS_COARSE_LOCATION] == true
+        if (granted) vm.updateCardioAutoTrack(true)
+    }
     val elapsed = (clock - active.startedAt).coerceAtLeast(0L)
     var distanceText by remember(active.startedAt) {
         mutableStateOf(if (active.distanceKm > 0.0) active.distanceKm.toString() else "")
+    }
+    // While GPS is measuring, mirror the accumulated distance into the field.
+    LaunchedEffect(active.autoTrack, active.distanceKm) {
+        if (active.autoTrack) {
+            distanceText = if (active.distanceKm > 0.0) {
+                String.format(Locale.US, "%.2f", active.distanceKm)
+            } else ""
+        }
     }
     val kcal = CardioCalc.estimateKcal(weightKg, elapsed, active.distanceKm, active.kind, heightCm)
     val pace = CardioCalc.formatPace(elapsed, active.distanceKm)
@@ -262,13 +315,45 @@ private fun ActiveCardioCard(
             }
             Spacer(Modifier.height(10.dp))
 
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Checkbox(
+                    checked = active.autoTrack,
+                    onCheckedChange = { enabled ->
+                        if (!enabled) {
+                            vm.updateCardioAutoTrack(false)
+                        } else {
+                            val fine = ContextCompat.checkSelfPermission(
+                                context, Manifest.permission.ACCESS_FINE_LOCATION,
+                            ) == PackageManager.PERMISSION_GRANTED
+                            val coarse = ContextCompat.checkSelfPermission(
+                                context, Manifest.permission.ACCESS_COARSE_LOCATION,
+                            ) == PackageManager.PERMISSION_GRANTED
+                            if (fine || coarse) {
+                                vm.updateCardioAutoTrack(true)
+                            } else {
+                                gpsPermissionLauncher.launch(
+                                    arrayOf(
+                                        Manifest.permission.ACCESS_FINE_LOCATION,
+                                        Manifest.permission.ACCESS_COARSE_LOCATION,
+                                    ),
+                                )
+                            }
+                        }
+                    },
+                )
+                Text("Auto-track distance (GPS)", style = MaterialTheme.typography.bodyMedium)
+            }
+            Spacer(Modifier.height(4.dp))
             OutlinedTextField(
                 value = distanceText,
                 onValueChange = { text ->
-                    distanceText = text
-                    vm.updateCardioDistance(CardioCalc.parseKm(text) ?: 0.0)
+                    if (!active.autoTrack) {
+                        distanceText = text
+                        vm.updateCardioDistance(CardioCalc.parseKm(text) ?: 0.0)
+                    }
                 },
-                label = { Text("Distance (km)") },
+                readOnly = active.autoTrack,
+                label = { Text(if (active.autoTrack) "Distance (km) · GPS" else "Distance (km)") },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
             )
@@ -449,6 +534,23 @@ fun CheckupsScreen(vm: StarReacherViewModel, snackbar: SnackbarHostState) {
     var metric by remember { mutableStateOf(HealthCalc.METRIC_WEIGHT) }
 
     val context = LocalContext.current
+    var pendingPhotoUri by remember { mutableStateOf<Uri?>(null) }
+    var cameraTarget by remember { mutableStateOf<Uri?>(null) }
+    val cameraLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.TakePicture(),
+    ) { ok -> if (ok) pendingPhotoUri = cameraTarget }
+    val galleryLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.GetContent(),
+    ) { uri -> if (uri != null) pendingPhotoUri = uri }
+    fun launchCamera() {
+        val dir = File(context.cacheDir, "camera").apply { mkdirs() }
+        val file = File(dir, "checkup-${System.currentTimeMillis()}.jpg")
+        val uri = runCatching {
+            FileProvider.getUriForFile(context, "${context.packageName}.updates", file)
+        }.getOrNull() ?: return
+        cameraTarget = uri
+        cameraLauncher.launch(uri)
+    }
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) { }
@@ -474,7 +576,7 @@ fun CheckupsScreen(vm: StarReacherViewModel, snackbar: SnackbarHostState) {
                     }
                 },
                 actions = {
-                    IconButton(onClick = { showNew = true }) {
+                    IconButton(onClick = { pendingPhotoUri = null; showNew = true }) {
                         Icon(Icons.Default.Add, contentDescription = "New check-up")
                     }
                 },
@@ -510,7 +612,7 @@ fun CheckupsScreen(vm: StarReacherViewModel, snackbar: SnackbarHostState) {
                         checkup = checkup,
                         photos = photos,
                         photoFile = { vm.photoFile(it) },
-                        onEdit = { editing = checkup },
+                        onEdit = { pendingPhotoUri = null; editing = checkup },
                         onDelete = { vm.deleteCheckup(checkup.id) },
                     )
                 }
@@ -519,28 +621,47 @@ fun CheckupsScreen(vm: StarReacherViewModel, snackbar: SnackbarHostState) {
     }
 
     if (showNew) {
+        val preview = remember(pendingPhotoUri) { uriBitmap(context, pendingPhotoUri) }
         CheckupDialog(
             existing = null,
             prefillWeight = settings.profile.bodyWeight,
             prefillHeight = settings.profile.height,
-            onDismiss = { showNew = false },
+            photoBitmap = preview,
+            onTakePhoto = { launchCamera() },
+            onPickPhoto = { galleryLauncher.launch("image/*") },
+            onDismiss = { showNew = false; pendingPhotoUri = null },
             onSave = { checkup ->
                 showNew = false
-                vm.saveCheckup(checkup)
+                vm.saveCheckup(checkup, pendingPhotoUri)
+                pendingPhotoUri = null
             },
         )
     }
 
     val e = editing
     if (e != null) {
+        val existingPhoto = remember(e.id, e.photoId, photos) {
+            photos.firstOrNull { (e.photoId.isNotBlank() && it.id == e.photoId) || it.checkupId == e.id }
+        }
+        val preview = remember(pendingPhotoUri, existingPhoto) {
+            when {
+                pendingPhotoUri != null -> uriBitmap(context, pendingPhotoUri)
+                existingPhoto != null -> PhotoProcessing.previewBitmap(vm.photoFile(existingPhoto), 320)
+                else -> null
+            }
+        }
         CheckupDialog(
             existing = e,
             prefillWeight = e.weight,
             prefillHeight = e.height,
-            onDismiss = { editing = null },
+            photoBitmap = preview,
+            onTakePhoto = { launchCamera() },
+            onPickPhoto = { galleryLauncher.launch("image/*") },
+            onDismiss = { editing = null; pendingPhotoUri = null },
             onSave = { checkup ->
                 editing = null
-                vm.saveCheckup(checkup)
+                vm.saveCheckup(checkup, pendingPhotoUri)
+                pendingPhotoUri = null
             },
         )
     }
@@ -554,14 +675,16 @@ private fun CheckupGraphCard(
     metric: String,
     onMetric: (String) -> Unit,
 ) {
-    val points = remember(checkups, metric) {
-        checkups.mapNotNull { c -> c.metric(metric)?.let { v -> c.createdAt to v } }
-            .sortedBy { it.first }
+    val samples = remember(checkups, metric) {
+        checkups.mapNotNull { c -> c.metric(metric)?.let { v -> c to v } }
+            .sortedBy { it.first.createdAt }
     }
-    val matchedPhotos = remember(points, photos) {
-        points.map { (t, _) ->
-            photos.minByOrNull { abs(it.createdAt - t) }
-                ?.takeIf { abs(it.createdAt - t) <= PHOTO_MATCH_WINDOW_MS }
+    val points = samples.map { it.first.createdAt to it.second }
+    val matchedPhotos = remember(samples, photos) {
+        samples.map { (c, _) ->
+            photos.firstOrNull { (c.photoId.isNotBlank() && it.id == c.photoId) || it.checkupId == c.id }
+                ?: photos.minByOrNull { abs(it.createdAt - c.createdAt) }
+                    ?.takeIf { abs(it.createdAt - c.createdAt) <= PHOTO_MATCH_WINDOW_MS }
         }
     }
     val bitmaps = remember(matchedPhotos) {
@@ -743,7 +866,7 @@ private fun CheckupGraphCard(
             )
             if (matchedPhotos.any { it != null }) {
                 Text(
-                    "Points with a photo show the nearest progress photo (within 7 days).",
+                    "A check-up's own photo is shown on its point; otherwise the nearest progress photo within 7 days.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -760,9 +883,10 @@ private fun CheckupRow(
     onEdit: () -> Unit,
     onDelete: () -> Unit,
 ) {
-    val photo = remember(checkup.createdAt, photos) {
-        photos.minByOrNull { abs(it.createdAt - checkup.createdAt) }
-            ?.takeIf { abs(it.createdAt - checkup.createdAt) <= PHOTO_MATCH_WINDOW_MS }
+    val photo = remember(checkup.id, checkup.photoId, checkup.createdAt, photos) {
+        photos.firstOrNull { (checkup.photoId.isNotBlank() && it.id == checkup.photoId) || it.checkupId == checkup.id }
+            ?: photos.minByOrNull { abs(it.createdAt - checkup.createdAt) }
+                ?.takeIf { abs(it.createdAt - checkup.createdAt) <= PHOTO_MATCH_WINDOW_MS }
     }
     val bitmap = remember(photo) { photo?.let { PhotoProcessing.previewBitmap(photoFile(it), 160) } }
 
@@ -822,6 +946,9 @@ private fun CheckupDialog(
     existing: Checkup?,
     prefillWeight: String,
     prefillHeight: String,
+    photoBitmap: Bitmap?,
+    onTakePhoto: () -> Unit,
+    onPickPhoto: () -> Unit,
     onDismiss: () -> Unit,
     onSave: (Checkup) -> Unit,
 ) {
@@ -852,6 +979,20 @@ private fun CheckupDialog(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
+                Spacer(Modifier.height(8.dp))
+                if (photoBitmap != null) {
+                    Image(
+                        bitmap = photoBitmap.asImageBitmap(),
+                        contentDescription = "Check-up photo",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.size(64.dp).clip(RoundedCornerShape(10.dp)),
+                    )
+                    Spacer(Modifier.height(6.dp))
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TextButton(onClick = onTakePhoto) { Text("Take picture") }
+                    TextButton(onClick = onPickPhoto) { Text("Choose") }
+                }
                 Spacer(Modifier.height(8.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(
@@ -918,6 +1059,15 @@ private fun formatCardioClock(ms: Long): String {
 
 private fun formatCheckupDate(millis: Long): String =
     SimpleDateFormat("MMM d, yyyy", Locale.getDefault()).format(Date(millis))
+
+/** Small bitmap for a picked/taken photo so the check-up dialog can preview it. */
+private fun uriBitmap(context: Context, uri: Uri?): Bitmap? {
+    if (uri == null) return null
+    return runCatching {
+        PhotoProcessing.loadJpeg(context, uri, 320, 80)
+            ?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }
+    }.getOrNull()
+}
 
 private fun yearOf(millis: Long): Int =
     SimpleDateFormat("yyyy", Locale.getDefault()).format(Date(millis)).toInt()

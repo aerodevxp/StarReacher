@@ -18,12 +18,20 @@ data class CardioEntry(
     val durationMs: Long get() = (finishedAt - startedAt).coerceAtLeast(0L)
 }
 
-/** The run currently being timed, persisted so the timer survives the app being killed. */
+/**
+ * The run currently being timed, persisted so the timer survives the app being killed. The
+ * GPS anchor ([lastLat]/[lastLon]/[lastFixAt]) is stored too so distance keeps accumulating from
+ * the last accepted fix after a restart instead of jumping or double-counting.
+ */
 @Serializable
 data class ActiveCardio(
     val startedAt: Long = 0L,
     val distanceKm: Double = 0.0,
     val kind: String = "Run",
+    val autoTrack: Boolean = false,
+    val lastLat: Double = 0.0,
+    val lastLon: Double = 0.0,
+    val lastFixAt: Long = 0L,
 )
 
 /**

@@ -77,8 +77,10 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.starreacher.app.BuildConfig
+import com.starreacher.app.ai.AiModelOption
 import com.starreacher.app.data.AppSettings
 import com.starreacher.app.update.Updater
+import com.starreacher.app.data.Exercise
 import com.starreacher.app.data.SetEntry
 import com.starreacher.app.data.WorkoutDay
 import com.starreacher.app.data.WorkoutProgram
@@ -244,6 +246,7 @@ private fun ProgramsScreen(vm: StarReacherViewModel, snackbar: SnackbarHostState
     val cardio by vm.cardio.collectAsState()
     val activeCardio by vm.activeCardio.collectAsState()
     val checkups by vm.checkups.collectAsState()
+    val updateInfo by vm.updateInfo.collectAsState()
     var showNew by remember { mutableStateOf(false) }
 
     Scaffold(
@@ -308,6 +311,31 @@ private fun ProgramsScreen(vm: StarReacherViewModel, snackbar: SnackbarHostState
                 contentPadding = PaddingValues(12.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
+                val available = updateInfo
+                if (available != null) {
+                    item(key = "update") {
+                        Card(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { vm.navigate(Screen.Settings) },
+                        ) {
+                            Column(Modifier.padding(14.dp)) {
+                                Text(
+                                    "Update available: ${available.version}",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                                Spacer(Modifier.height(2.dp))
+                                Text(
+                                    "Tap to install from Settings → Updates",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
+                }
                 item(key = "shortcuts") {
                     FitnessShortcuts(
                         cardioCount = cardio.size,
@@ -440,6 +468,7 @@ private fun DetailScreen(vm: StarReacherViewModel, id: String, snackbar: Snackba
     var iterationOpen by remember { mutableStateOf(false) }
     var addExerciseFor by remember { mutableStateOf<String?>(null) }
     var editSet by remember { mutableStateOf<Pair<String, SetEntry>?>(null) }
+    var editExercise by remember { mutableStateOf<Exercise?>(null) }
 
     val p = program
     var selectedDayId by remember(p?.id) { mutableStateOf<String?>(null) }
@@ -563,6 +592,8 @@ private fun DetailScreen(vm: StarReacherViewModel, id: String, snackbar: Snackba
                             exercise = exercise,
                             onToggleSet = { setId -> vm.toggleSet(exercise.id, setId) },
                             onEditSet = { set -> editSet = exercise.id to set },
+                            onEditExercise = { editExercise = exercise },
+                            onSetCount = { count -> vm.setSetCount(exercise.id, count) },
                             onDelete = { vm.removeExercise(activeDay.id, exercise.id) },
                         )
                     }
@@ -604,20 +635,62 @@ private fun DetailScreen(vm: StarReacherViewModel, id: String, snackbar: Snackba
     val dayForExercise = addExerciseFor
     if (dayForExercise != null) {
         var exName by remember { mutableStateOf("") }
+        var exSets by remember { mutableStateOf(3) }
+        var exScheme by remember { mutableStateOf("") }
+        var exRest by remember { mutableStateOf("") }
+        var exNotes by remember { mutableStateOf("") }
         AlertDialog(
             onDismissRequest = { addExerciseFor = null },
             title = { Text("Add exercise") },
             text = {
-                OutlinedTextField(
-                    value = exName,
-                    onValueChange = { exName = it },
-                    label = { Text("Exercise name") },
-                    singleLine = true,
-                )
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    OutlinedTextField(
+                        value = exName,
+                        onValueChange = { exName = it },
+                        label = { Text("Exercise name") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    SetCountRow(label = "Sets", count = exSets, onChange = { exSets = it })
+                    Spacer(Modifier.height(8.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = exScheme,
+                            onValueChange = { exScheme = it },
+                            label = { Text("Scheme (4×6-8)") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f),
+                        )
+                        OutlinedTextField(
+                            value = exRest,
+                            onValueChange = { exRest = it },
+                            label = { Text("Rest (2-3 min)") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = exNotes,
+                        onValueChange = { exNotes = it },
+                        label = { Text("Notes (optional)") },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
             },
             confirmButton = {
                 TextButton(onClick = {
-                    if (exName.isNotBlank()) vm.addExercise(dayForExercise, exName.trim())
+                    if (exName.isNotBlank()) {
+                        vm.addExercise(
+                            dayId = dayForExercise,
+                            name = exName.trim(),
+                            setCount = exSets,
+                            scheme = exScheme,
+                            rest = exRest,
+                            notes = exNotes,
+                        )
+                    }
                     addExerciseFor = null
                 }) { Text("Add") }
             },
@@ -670,6 +743,68 @@ private fun DetailScreen(vm: StarReacherViewModel, id: String, snackbar: Snackba
         )
     }
 
+    val editingExercise = editExercise
+    if (editingExercise != null) {
+        var exName by remember(editingExercise.id) { mutableStateOf(editingExercise.name) }
+        var exScheme by remember(editingExercise.id) { mutableStateOf(editingExercise.scheme) }
+        var exRest by remember(editingExercise.id) { mutableStateOf(editingExercise.rest) }
+        var exNotes by remember(editingExercise.id) { mutableStateOf(editingExercise.notes) }
+        AlertDialog(
+            onDismissRequest = { editExercise = null },
+            title = { Text("Edit exercise") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    OutlinedTextField(
+                        value = exName,
+                        onValueChange = { exName = it },
+                        label = { Text("Exercise name") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = exScheme,
+                            onValueChange = { exScheme = it },
+                            label = { Text("Scheme") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f),
+                        )
+                        OutlinedTextField(
+                            value = exRest,
+                            onValueChange = { exRest = it },
+                            label = { Text("Rest") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = exNotes,
+                        onValueChange = { exNotes = it },
+                        label = { Text("Notes") },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    vm.updateExercise(
+                        editingExercise.id,
+                        editingExercise.copy(
+                            name = exName.trim().ifBlank { editingExercise.name },
+                            scheme = exScheme.trim(),
+                            rest = exRest.trim(),
+                            notes = exNotes.trim(),
+                        ),
+                    )
+                    editExercise = null
+                }) { Text("Save") }
+            },
+            dismissButton = { TextButton(onClick = { editExercise = null }) { Text("Cancel") } },
+        )
+    }
+
     if (iterationOpen && p != null) {
         IterationDialog(
             programName = p.name,
@@ -681,6 +816,33 @@ private fun DetailScreen(vm: StarReacherViewModel, id: String, snackbar: Snackba
                 vm.planIteration(p.id, note, includePhotos)
             },
         )
+    }
+}
+
+/** Compact −/+ stepper over an integer, used for the exercise set count. */
+@Composable
+private fun SetCountRow(label: String, count: Int, onChange: (Int) -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Text(label, style = MaterialTheme.typography.bodyMedium)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            TextButton(
+                onClick = { onChange(count - 1) },
+                enabled = count > 1,
+            ) { Text("−") }
+            Text(
+                count.toString(),
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+            )
+            TextButton(
+                onClick = { onChange(count + 1) },
+                enabled = count < 20,
+            ) { Text("+") }
+        }
     }
 }
 
@@ -707,9 +869,11 @@ private fun DayHeader(day: WorkoutDay, onStart: () -> Unit, onAddExercise: () ->
 
 @Composable
 private fun ExerciseCard(
-    exercise: com.starreacher.app.data.Exercise,
+    exercise: Exercise,
     onToggleSet: (String) -> Unit,
     onEditSet: (SetEntry) -> Unit,
+    onEditExercise: () -> Unit,
+    onSetCount: (Int) -> Unit,
     onDelete: () -> Unit,
 ) {
     Card(Modifier.fillMaxWidth()) {
@@ -739,6 +903,9 @@ private fun ExerciseCard(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
+                }
+                IconButton(onClick = onEditExercise) {
+                    Icon(Icons.Default.Edit, contentDescription = "Edit exercise")
                 }
                 IconButton(onClick = onDelete) {
                     Icon(Icons.Default.Close, contentDescription = "Remove exercise")
@@ -773,6 +940,25 @@ private fun ExerciseCard(
                     }
                 }
             }
+            Spacer(Modifier.height(2.dp))
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                TextButton(
+                    onClick = { onSetCount(exercise.sets.size - 1) },
+                    enabled = exercise.sets.size > 1,
+                ) { Text("− Set") }
+                Text(
+                    "${exercise.sets.size} set${if (exercise.sets.size == 1) "" else "s"}",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                TextButton(
+                    onClick = { onSetCount(exercise.sets.size + 1) },
+                    enabled = exercise.sets.size < 20,
+                ) { Text("+ Set") }
+            }
         }
     }
 }
@@ -786,8 +972,22 @@ private fun SettingsScreen(vm: StarReacherViewModel, snackbar: SnackbarHostState
     val updateInfo by vm.updateInfo.collectAsState()
     val updateBusy by vm.updateBusy.collectAsState()
     val updateStatus by vm.updateStatus.collectAsState()
+    val aiModels by vm.aiModels.collectAsState()
+    val modelsBusy by vm.modelsBusy.collectAsState()
+    val modelsStatus by vm.modelsStatus.collectAsState()
 
     var draft by remember(settings) { mutableStateOf(settings) }
+    var modelPickerOpen by remember { mutableStateOf(false) }
+
+    // Fetch the endpoint's model list once when Settings opens, and fill in a blank model field.
+    LaunchedEffect(Unit) {
+        vm.autoFetchModelsIfNeeded()
+    }
+    LaunchedEffect(aiModels) {
+        if (aiModels.isNotEmpty() && draft.aiModel.isBlank()) {
+            draft = draft.copy(aiModel = aiModels.first().id)
+        }
+    }
 
     Scaffold(
         containerColor = Color.Transparent,
@@ -996,6 +1196,24 @@ private fun SettingsScreen(vm: StarReacherViewModel, snackbar: SnackbarHostState
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
             )
+            Spacer(Modifier.height(6.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(
+                    onClick = { vm.fetchModels(draft.aiBaseUrl, draft.aiApiKey) },
+                    enabled = !modelsBusy,
+                ) { Text(if (modelsBusy) "Fetching…" else "Fetch models") }
+                if (aiModels.isNotEmpty()) {
+                    OutlinedButton(onClick = { modelPickerOpen = true }) { Text("Choose model") }
+                }
+            }
+            if (modelsStatus.isNotBlank()) {
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    modelsStatus,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
             Spacer(Modifier.height(8.dp))
             OutlinedTextField(
                 value = draft.aiApiKey,
@@ -1007,7 +1225,7 @@ private fun SettingsScreen(vm: StarReacherViewModel, snackbar: SnackbarHostState
             )
             Spacer(Modifier.height(6.dp))
             Text(
-                "Any OpenAI-compatible endpoint works (e.g. Venice.ai). The key stays on this device.",
+                "Any OpenAI-compatible endpoint works (e.g. Venice.ai). The model list is fetched from GET /models when this screen opens — *Fetch models* refreshes it — so you can pick a name instead of typing it. Typing still works. The key stays on this device.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -1146,6 +1364,10 @@ private fun SettingsScreen(vm: StarReacherViewModel, snackbar: SnackbarHostState
                     ) { Text("Install ${info.version}") }
                 }
             }
+            Spacer(Modifier.height(8.dp))
+            SwitchRow("Check for updates on app start", draft.autoCheckUpdates) {
+                draft = draft.copy(autoCheckUpdates = it)
+            }
             if (updateStatus.isNotBlank()) {
                 Spacer(Modifier.height(6.dp))
                 Text(
@@ -1165,6 +1387,82 @@ private fun SettingsScreen(vm: StarReacherViewModel, snackbar: SnackbarHostState
             Spacer(Modifier.height(24.dp))
         }
     }
+
+    if (modelPickerOpen) {
+        ModelPickerDialog(
+            models = aiModels,
+            current = draft.aiModel,
+            onPick = { id ->
+                draft = draft.copy(aiModel = id)
+                modelPickerOpen = false
+            },
+            onDismiss = { modelPickerOpen = false },
+        )
+    }
+}
+
+/** Searchable list of the endpoint's models; tapping one fills in the model field. */
+@Composable
+private fun ModelPickerDialog(
+    models: List<AiModelOption>,
+    current: String,
+    onPick: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var query by remember { mutableStateOf("") }
+    val filtered = remember(models, query) {
+        val q = query.trim().lowercase()
+        if (q.isEmpty()) models else models.filter { it.id.lowercase().contains(q) }
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Choose a model") },
+        text = {
+            Column {
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    label = { Text("Search") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(Modifier.height(8.dp))
+                LazyColumn(Modifier.height(320.dp)) {
+                    items(filtered, key = { it.id }) { model ->
+                        val selected = model.id == current
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onPick(model.id) }
+                                .padding(vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                model.id,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                color = if (selected) MaterialTheme.colorScheme.primary
+                                else MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
+                    if (filtered.isEmpty()) {
+                        item {
+                            Text(
+                                "No models match \"${query.trim()}\".",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Close") } },
+    )
 }
 
 @Composable

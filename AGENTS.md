@@ -46,13 +46,14 @@ Source root: `app/src/main/java/com/starreacher/app/`
 - `data/WorkoutStore.kt` — filesystem persistence (see below). Use this for all file I/O.
 - `data/*` — serializable models (`Models.kt`, `SessionModels.kt`, `History.kt`, `Profile.kt`,
   `AppSettings.kt`), plus pure helpers (`RestTimes.kt`, `ProgressDigest.kt`, `HistoryCalc`,
-  `PhotoProcessing.kt`).
+  `PhotoProcessing.kt`, `Cardio.kt`, `Health.kt`, `TrackMath.kt`, `ProgramEdit.kt`).
 - `ai/` — OpenAI-compatible client and agents: `AiClient`/`OpenAiClient`, `AiModels`,
   `WorkoutAgent` (tool-calling; the model can edit/create programs and import markdown through
   `AgentHost`), `CoachAdvisor` (post-session notes), `ProgramPlanner` (new program iterations from
-  history + profile + photos).
+  history + profile + photos), `ModelCatalog` (`GET /models` for the Settings model picker).
 - `importer/MarkdownImporter.kt` — converts pasted markdown notes into programs.
 - `sync/` — `RemoteStorage` interface (`FtpRemoteStorage`, `SmbRemoteStorage`) and `SyncEngine`.
+- `location/` — `LocationTracker` streams platform location fixes for GPS cardio distance.
 - `notify/` — rest-timer and check-up notifications. `CheckupScheduler` arms an inexact
   `AlarmManager` alarm for the next check-up; `CheckupAlarmReceiver` posts it and re-arms after
   reboot/app update.

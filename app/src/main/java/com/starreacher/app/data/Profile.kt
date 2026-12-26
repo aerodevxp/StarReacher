@@ -38,6 +38,8 @@ data class ProgressPhoto(
     val createdAt: Long = System.currentTimeMillis(),
     val note: String = "",
     val weight: String = "",
+    /** Check-up this picture belongs to, or blank for a standalone progress photo. */
+    val checkupId: String = "",
 ) {
     val imageFileName: String get() = "$id.jpg"
     val metaFileName: String get() = "$id.json"

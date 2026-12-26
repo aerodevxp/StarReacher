@@ -5,6 +5,7 @@ import com.starreacher.app.data.Checkup
 import com.starreacher.app.data.CheckupCadence
 import com.starreacher.app.data.CoachProfile
 import com.starreacher.app.data.HealthCalc
+import com.starreacher.app.data.TrackMath
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -96,6 +97,65 @@ class CardioCalcTest {
         assertEquals(24.7, CardioCalc.bmi(80.0, 180.0)!!, 0.05)
         assertNull(CardioCalc.bmi(null, 180.0))
         assertNull(CardioCalc.bmi(80.0, 80.0))
+    }
+}
+
+class TrackMathTest {
+    /** ~0.0009 degrees of latitude is about 100 m. */
+    private val lat = 51.5
+    private val lon = -0.12
+
+    @Test
+    fun haversineMatchesAKnownShortDistance() {
+        // 0.009 degrees of latitude is ~1 km.
+        val metres = TrackMath.haversineMetres(lat, lon, lat + 0.009, lon)
+        assertEquals(1000.0, metres, 8.0)
+        assertEquals(0.0, TrackMath.haversineMetres(lat, lon, lat, lon), 0.001)
+    }
+
+    @Test
+    fun firstFixOnlyAnchors() {
+        val d = TrackMath.decide(0.0, 0.0, 0L, lat, lon, 10_000L, 5.0)
+        assertEquals(0.0, d.addMetres, 0.0001)
+        assertTrue(d.moveAnchor)
+    }
+
+    @Test
+    fun rejectsInaccurateFixesAndJitter() {
+        // Accuracy worse than 60 m: ignored and the anchor stays put.
+        val bad = TrackMath.decide(lat, lon, 1_000L, lat + 0.001, lon, 5_000L, 120.0)
+        assertEquals(0.0, bad.addMetres, 0.0001)
+        assertFalse(bad.moveAnchor)
+
+        // Less than 3 m of movement: jitter, not distance, and the anchor does not creep.
+        val jitter = TrackMath.decide(lat, lon, 1_000L, lat + 0.00001, lon, 3_000L, 5.0)
+        assertEquals(0.0, jitter.addMetres, 0.0001)
+        assertFalse(jitter.moveAnchor)
+
+        // A newer fix must actually be newer.
+        val stale = TrackMath.decide(lat, lon, 5_000L, lat + 0.001, lon, 5_000L, 5.0)
+        assertEquals(0.0, stale.addMetres, 0.0001)
+    }
+
+    @Test
+    fun acceptsARunnableStep() {
+        // ~0.0009 deg latitude is ~100 m; over 20 s that is 5 m/s.
+        val d = TrackMath.decide(lat, lon, 1_000L, lat + 0.0009, lon, 21_000L, 5.0)
+        assertEquals(100.0, d.addMetres, 1.5)
+        assertTrue(d.moveAnchor)
+    }
+
+    @Test
+    fun longGapOrImpossibleJumpReanchorsWithoutAdding() {
+        // 90 s gap: restart the track at the new point.
+        val gap = TrackMath.decide(lat, lon, 1_000L, lat + 0.001, lon, 91_000L, 5.0)
+        assertEquals(0.0, gap.addMetres, 0.0001)
+        assertTrue(gap.moveAnchor)
+
+        // 500 m in 2 s is 250 m/s: a jump, not a run.
+        val jump = TrackMath.decide(lat, lon, 1_000L, lat + 0.0045, lon, 3_000L, 5.0)
+        assertEquals(0.0, jump.addMetres, 0.0001)
+        assertTrue(jump.moveAnchor)
     }
 }
 
