@@ -15,7 +15,10 @@ class WorkoutStore(val rootDir: File) {
     val workoutsDir: File = File(rootDir, "workouts")
     val historyDir: File = File(rootDir, "history")
     val photosDir: File = File(rootDir, "photos")
+    val cardioDir: File = File(rootDir, "cardio")
+    val checkupsDir: File = File(rootDir, "checkups")
     val settingsFile: File = File(rootDir, "settings.json")
+    private val activeCardioFile: File = File(rootDir, "active_cardio.json")
     private val syncStateFile: File = File(rootDir, "sync_state.json")
     private val activeSessionFile: File = File(rootDir, "active_session.json")
     private val mutex = Mutex()
@@ -26,6 +29,8 @@ class WorkoutStore(val rootDir: File) {
         workoutsDir.mkdirs()
         historyDir.mkdirs()
         photosDir.mkdirs()
+        cardioDir.mkdirs()
+        checkupsDir.mkdirs()
     }
 
     suspend fun programs(): List<WorkoutProgram> = withContext(Dispatchers.IO) {
@@ -181,6 +186,72 @@ class WorkoutStore(val rootDir: File) {
     }
 
     fun photoFile(photo: ProgressPhoto): File = File(photosDir, photo.imageFileName)
+
+    // ---- cardio + check-ups ------------------------------------------------------------
+
+    /** Finished runs, newest first. */
+    suspend fun cardio(): List<CardioEntry> = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            (cardioDir.listFiles { f -> f.isFile && f.name.endsWith(".json") } ?: emptyArray())
+                .mapNotNull { file ->
+                    runCatching { AppJson.decodeFromString(CardioEntry.serializer(), file.readText()) }.getOrNull()
+                }
+                .sortedByDescending { it.startedAt }
+        }
+    }
+
+    suspend fun saveCardio(entry: CardioEntry) = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            writeAtomically(File(cardioDir, "${entry.id}.json"), AppJson.encodeToString(CardioEntry.serializer(), entry))
+        }
+    }
+
+    suspend fun deleteCardio(id: String) = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            File(cardioDir, "$id.json").delete()
+            Unit
+        }
+    }
+
+    suspend fun activeCardio(): ActiveCardio? = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            if (!activeCardioFile.exists()) null
+            else runCatching { AppJson.decodeFromString(ActiveCardio.serializer(), activeCardioFile.readText()) }.getOrNull()
+        }
+    }
+
+    /** Passing null clears the in-progress run. */
+    suspend fun saveActiveCardio(active: ActiveCardio?) = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            if (active == null) activeCardioFile.delete()
+            else writeAtomically(activeCardioFile, AppJson.encodeToString(ActiveCardio.serializer(), active))
+            Unit
+        }
+    }
+
+    /** Check-ups, oldest first. */
+    suspend fun checkups(): List<Checkup> = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            (checkupsDir.listFiles { f -> f.isFile && f.name.endsWith(".json") } ?: emptyArray())
+                .mapNotNull { file ->
+                    runCatching { AppJson.decodeFromString(Checkup.serializer(), file.readText()) }.getOrNull()
+                }
+                .sortedBy { it.createdAt }
+        }
+    }
+
+    suspend fun saveCheckup(checkup: Checkup) = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            writeAtomically(File(checkupsDir, "${checkup.id}.json"), AppJson.encodeToString(Checkup.serializer(), checkup))
+        }
+    }
+
+    suspend fun deleteCheckup(id: String) = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            File(checkupsDir, "$id.json").delete()
+            Unit
+        }
+    }
 
     suspend fun writeBytesAtomic(target: File, bytes: ByteArray) = withContext(Dispatchers.IO) {
         mutex.withLock {

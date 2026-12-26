@@ -10,6 +10,7 @@ import kotlinx.serialization.Serializable
 @Serializable
 data class CoachProfile(
     val bodyWeight: String = "",
+    val height: String = "",
     val goalWeight: String = "",
     val goal: String = "",
     val lookGoal: String = "",
@@ -17,11 +18,12 @@ data class CoachProfile(
     val updatedAt: Long = 0L,
 ) {
     val isEmpty: Boolean
-        get() = bodyWeight.isBlank() && goalWeight.isBlank() && goal.isBlank() &&
-            lookGoal.isBlank() && notes.isBlank()
+        get() = bodyWeight.isBlank() && height.isBlank() && goalWeight.isBlank() &&
+            goal.isBlank() && lookGoal.isBlank() && notes.isBlank()
 
     fun summary(): String = buildList {
         if (bodyWeight.isNotBlank()) add("current body weight $bodyWeight")
+        if (height.isNotBlank()) add("height $height")
         if (goalWeight.isNotBlank()) add("goal weight $goalWeight")
         if (goal.isNotBlank()) add("goal: $goal")
         if (lookGoal.isNotBlank()) add("physique focus: $lookGoal")

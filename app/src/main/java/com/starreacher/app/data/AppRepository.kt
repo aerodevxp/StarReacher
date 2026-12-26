@@ -43,6 +43,15 @@ class AppRepository(val store: WorkoutStore) : AgentHost {
     private val _photos = MutableStateFlow<List<ProgressPhoto>>(emptyList())
     val photos: StateFlow<List<ProgressPhoto>> = _photos.asStateFlow()
 
+    private val _cardio = MutableStateFlow<List<CardioEntry>>(emptyList())
+    val cardio: StateFlow<List<CardioEntry>> = _cardio.asStateFlow()
+
+    private val _activeCardio = MutableStateFlow<ActiveCardio?>(null)
+    val activeCardio: StateFlow<ActiveCardio?> = _activeCardio.asStateFlow()
+
+    private val _checkups = MutableStateFlow<List<Checkup>>(emptyList())
+    val checkups: StateFlow<List<Checkup>> = _checkups.asStateFlow()
+
     private var selectedProgramId: String? = null
     private var lastFinishedSnapshot: WorkoutSession? = null
 
@@ -52,6 +61,9 @@ class AppRepository(val store: WorkoutStore) : AgentHost {
         _syncState.value = store.syncState()
         refreshHistory()
         refreshPhotos()
+        refreshCardio()
+        refreshCheckups()
+        _activeCardio.value = store.activeCardio()
         val saved = store.activeSession()
         if (saved != null && !saved.isFinished) {
             _session.value = saved.tick(System.currentTimeMillis())
@@ -82,6 +94,39 @@ class AppRepository(val store: WorkoutStore) : AgentHost {
     }
 
     fun photoFile(photo: ProgressPhoto) = store.photoFile(photo)
+
+    suspend fun refreshCardio() {
+        _cardio.value = store.cardio()
+    }
+
+    suspend fun refreshCheckups() {
+        _checkups.value = store.checkups()
+    }
+
+    suspend fun saveCardio(entry: CardioEntry) {
+        store.saveCardio(entry)
+        refreshCardio()
+    }
+
+    suspend fun deleteCardio(id: String) {
+        store.deleteCardio(id)
+        refreshCardio()
+    }
+
+    suspend fun persistActiveCardio(active: ActiveCardio?) {
+        _activeCardio.value = active
+        store.saveActiveCardio(active)
+    }
+
+    suspend fun saveCheckup(checkup: Checkup) {
+        store.saveCheckup(checkup)
+        refreshCheckups()
+    }
+
+    suspend fun deleteCheckup(id: String) {
+        store.deleteCheckup(id)
+        refreshCheckups()
+    }
 
     suspend fun saveProfile(profile: CoachProfile) {
         saveSettings(_settings.value.copy(profile = profile.copy(updatedAt = System.currentTimeMillis())))
@@ -211,6 +256,8 @@ class AppRepository(val store: WorkoutStore) : AgentHost {
         refreshPrograms()
         refreshHistory()
         refreshPhotos()
+        refreshCardio()
+        refreshCheckups()
         _settings.value = store.settings()
         return result
     }

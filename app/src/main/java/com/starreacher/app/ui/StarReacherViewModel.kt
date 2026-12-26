@@ -8,6 +8,7 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.starreacher.app.BuildConfig
+import com.starreacher.app.MainActivity
 import com.starreacher.app.StarReacherApplication
 import com.starreacher.app.update.UpdateInfo
 import com.starreacher.app.update.Updater
@@ -16,7 +17,13 @@ import com.starreacher.app.ai.CoachCadence
 import com.starreacher.app.ai.PlanRequest
 import com.starreacher.app.ai.PlannerPhoto
 import com.starreacher.app.data.AppRepository
+import com.starreacher.app.data.ActiveCardio
 import com.starreacher.app.data.AppSettings
+import com.starreacher.app.data.CardioCalc
+import com.starreacher.app.data.CardioEntry
+import com.starreacher.app.data.Checkup
+import com.starreacher.app.data.HealthBaseline
+import com.starreacher.app.data.HealthCalc
 import com.starreacher.app.data.HistoryEntry
 import com.starreacher.app.data.PhotoProcessing
 import com.starreacher.app.data.ProgressPhoto
@@ -29,6 +36,8 @@ import com.starreacher.app.data.WorkoutProgram
 import com.starreacher.app.data.WorkoutSession
 import com.starreacher.app.data.createSession
 import com.starreacher.app.data.newId
+import com.starreacher.app.notify.CheckupReminder
+import com.starreacher.app.notify.CheckupScheduler
 import com.starreacher.app.notify.RestNotifier
 import com.starreacher.app.notify.Sfx
 import com.starreacher.app.sync.SyncResult
@@ -39,6 +48,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 
 sealed interface Screen {
     data object Programs : Screen
@@ -46,6 +56,8 @@ sealed interface Screen {
     data object Workout : Screen
     data object History : Screen
     data object Photos : Screen
+    data object Cardio : Screen
+    data object Checkups : Screen
     data object Settings : Screen
     data object Chat : Screen
 }
@@ -93,6 +105,9 @@ class StarReacherViewModel(app: Application) : AndroidViewModel(app) {
     val history: StateFlow<List<HistoryEntry>> = repo.history
     val lastFinished: StateFlow<HistoryEntry?> = repo.lastFinished
     val photos: StateFlow<List<ProgressPhoto>> = repo.photos
+    val cardio: StateFlow<List<CardioEntry>> = repo.cardio
+    val activeCardio: StateFlow<ActiveCardio?> = repo.activeCardio
+    val checkups: StateFlow<List<Checkup>> = repo.checkups
 
     private val _planBusy = MutableStateFlow(false)
     val planBusy: StateFlow<Boolean> = _planBusy.asStateFlow()
@@ -132,6 +147,27 @@ class StarReacherViewModel(app: Application) : AndroidViewModel(app) {
             val s = repo.store.settings()
             if (s.autoSync && s.isRemoteConfigured()) {
                 runCatching { runSync() }
+            }
+            var effective = s
+            if (s.checkupReminderStartedAt <= 0L) {
+                effective = s.copy(checkupReminderStartedAt = System.currentTimeMillis())
+                runCatching { repo.saveSettings(effective) }
+            }
+            maybeRemindCheckup()
+            scheduleCheckupReminder(effective)
+        }
+        // Hourly check-up reminder check.
+        viewModelScope.launch {
+            while (true) {
+                delay(60 * 60_000L)
+                maybeRemindCheckup()
+            }
+        }
+        // Cardio timer ticker: keeps the elapsed clock moving while a run is active.
+        viewModelScope.launch {
+            while (true) {
+                delay(250)
+                if (repo.activeCardio.value != null) _clock.value = System.currentTimeMillis()
             }
         }
         viewModelScope.launch {
@@ -187,6 +223,13 @@ class StarReacherViewModel(app: Application) : AndroidViewModel(app) {
 
     fun navigate(screen: Screen) {
         _screen.value = screen
+    }
+
+    /** Handles notification taps that open a specific screen (see CheckupNotifier). */
+    fun handleIntentAction(action: String?) {
+        if (action == MainActivity.ACTION_CHECKUPS) {
+            _screen.value = Screen.Checkups
+        }
     }
 
     fun openProgram(id: String) {
@@ -306,6 +349,7 @@ class StarReacherViewModel(app: Application) : AndroidViewModel(app) {
     fun saveSettings(settings: AppSettings) {
         viewModelScope.launch {
             repo.saveSettings(settings)
+            scheduleCheckupReminder(settings)
             _message.value = "Settings saved"
         }
     }
@@ -754,6 +798,172 @@ class StarReacherViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             repo.deleteHistory(id)
             _message.value = "Deleted"
+        }
+    }
+
+    // ---- cardio -------------------------------------------------------------------------
+
+    fun openCardio() {
+        _screen.value = Screen.Cardio
+    }
+
+    fun closeCardio() {
+        _screen.value = Screen.Programs
+    }
+
+    /** Weight/height used for calorie estimates: newest check-up first, Settings as fallback. */
+    fun healthBaseline(): HealthBaseline =
+        HealthCalc.resolve(repo.settings.value.profile, repo.checkups.value)
+
+    fun startCardio(kind: String = "Run") {
+        if (repo.activeCardio.value != null) return
+        viewModelScope.launch {
+            repo.persistActiveCardio(
+                ActiveCardio(startedAt = System.currentTimeMillis(), distanceKm = 0.0, kind = kind),
+            )
+            _clock.value = System.currentTimeMillis()
+        }
+    }
+
+    fun updateCardioDistance(km: Double) {
+        val active = repo.activeCardio.value ?: return
+        viewModelScope.launch {
+            repo.persistActiveCardio(active.copy(distanceKm = km.coerceAtLeast(0.0)))
+        }
+    }
+
+    fun updateCardioKind(kind: String) {
+        val active = repo.activeCardio.value ?: return
+        viewModelScope.launch { repo.persistActiveCardio(active.copy(kind = kind)) }
+    }
+
+    fun finishCardio() {
+        val active = repo.activeCardio.value ?: return
+        val now = System.currentTimeMillis()
+        val baseline = healthBaseline()
+        val calories = CardioCalc.estimateKcal(
+            baseline.weightKg,
+            now - active.startedAt,
+            active.distanceKm,
+            active.kind,
+            baseline.heightCm,
+        ) ?: 0.0
+        val entry = CardioEntry(
+            kind = active.kind,
+            startedAt = active.startedAt,
+            finishedAt = now,
+            distanceKm = active.distanceKm,
+            calories = calories,
+            weightKg = baseline.weightKg ?: 0.0,
+        )
+        viewModelScope.launch {
+            repo.saveCardio(entry)
+            repo.persistActiveCardio(null)
+            val km = CardioCalc.formatKm(entry.distanceKm)
+            _message.value = if (calories > 0.0) {
+                "Saved $km · ${calories.roundToInt()} kcal"
+            } else {
+                "Saved $km"
+            }
+        }
+    }
+
+    fun discardCardio() {
+        viewModelScope.launch {
+            repo.persistActiveCardio(null)
+            _message.value = "Run discarded"
+        }
+    }
+
+    /** Manual entry for a run that was timed elsewhere. */
+    fun addCardio(kind: String, minutes: Int, distanceKm: Double, note: String) {
+        val durationMs = minutes.coerceIn(1, 1440) * 60_000L
+        val now = System.currentTimeMillis()
+        val baseline = healthBaseline()
+        val calories = CardioCalc.estimateKcal(baseline.weightKg, durationMs, distanceKm, kind, baseline.heightCm) ?: 0.0
+        val entry = CardioEntry(
+            kind = kind,
+            startedAt = now - durationMs,
+            finishedAt = now,
+            distanceKm = distanceKm,
+            calories = calories,
+            weightKg = baseline.weightKg ?: 0.0,
+            note = note.trim(),
+        )
+        viewModelScope.launch {
+            repo.saveCardio(entry)
+            _message.value = "Run saved"
+        }
+    }
+
+    fun deleteCardio(id: String) {
+        viewModelScope.launch {
+            repo.deleteCardio(id)
+            _message.value = "Deleted"
+        }
+    }
+
+    // ---- check-ups ----------------------------------------------------------------------
+
+    fun openCheckups() {
+        _screen.value = Screen.Checkups
+    }
+
+    fun closeCheckups() {
+        _screen.value = Screen.Programs
+    }
+
+    fun saveCheckup(checkup: Checkup) {
+        viewModelScope.launch {
+            repo.saveCheckup(checkup)
+            // Keep the profile weight in step so the AI coach and calorie estimates don't drift.
+            if (checkup.weight.isNotBlank()) {
+                val s = repo.settings.value
+                repo.saveSettings(
+                    s.copy(
+                        profile = s.profile.copy(
+                            bodyWeight = checkup.weight.trim(),
+                            updatedAt = System.currentTimeMillis(),
+                        ),
+                    ),
+                )
+            }
+            scheduleCheckupReminder(repo.settings.value)
+            _message.value = "Check-up saved"
+        }
+    }
+
+    fun deleteCheckup(id: String) {
+        viewModelScope.launch {
+            repo.deleteCheckup(id)
+            scheduleCheckupReminder(repo.settings.value)
+            _message.value = "Check-up deleted"
+        }
+    }
+
+    private fun maybeRemindCheckup() {
+        val app = getApplication<Application>()
+        val s = repo.settings.value
+        val list = repo.checkups.value
+        val now = System.currentTimeMillis()
+        if (!CheckupReminder.shouldNotify(list, s, now)) return
+        if (!NotificationManagerCompat.from(app).areNotificationsEnabled()) return
+        runCatching { CheckupReminder.notify(app, list, now) }
+        viewModelScope.launch {
+            val updated = repo.settings.value.copy(checkupLastNotifiedAt = now)
+            repo.saveSettings(updated)
+            scheduleCheckupReminder(updated)
+        }
+    }
+
+    /** Arms the system alarm so the reminder fires even when the app is closed. */
+    private fun scheduleCheckupReminder(settings: AppSettings = repo.settings.value) {
+        runCatching {
+            CheckupScheduler.schedule(
+                getApplication(),
+                settings,
+                repo.checkups.value,
+            )
         }
     }
 

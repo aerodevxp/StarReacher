@@ -28,6 +28,10 @@ data class AppSettings(
     val setSoundEnabled: Boolean = true,
     val finishSoundEnabled: Boolean = true,
     val confirmRemoteDeletions: Boolean = true,
+    val checkupReminderEnabled: Boolean = true,
+    val checkupReminderEveryDays: Int = 30,
+    val checkupReminderStartedAt: Long = 0L,
+    val checkupLastNotifiedAt: Long = 0L,
     val profile: CoachProfile = CoachProfile(),
 ) {
     val isSmb: Boolean get() = protocol.equals("SMB", ignoreCase = true)

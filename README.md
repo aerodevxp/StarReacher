@@ -100,6 +100,43 @@ Photos are managed behind the photo icon on the main screen: pick from the galle
 1280px, EXIF rotation fixed), label them with body weight/notes, delete them. They live in
 `photos/<id>.jpg` + `photos/<id>.json` and are included in FTP/SMB backup sync.
 
+## Cardio
+
+A run/walk/cycle/hike timer with a calorie estimate, reached from the **Cardio** card on the main
+screen.
+
+- **Timer** - pick Run / Walk / Cycle / Hike, tap *Start*. The active run is persisted in
+  `active_cardio.json` so the clock survives the app being killed.
+- **Distance** - type the kilometres when you get back. Pace, speed and the calorie estimate
+  update live.
+- **Calories** - MET (Compendium of Physical Activities pace bands) x resting energy rate x hours.
+  The rate is Mifflin-St Jeor (sex-neutral midpoint, age assumed 30) when a height is known, and
+  the plain 1 kcal/kg/h convention otherwise. Needs a weight: the newest check-up wins (weight and
+  height), otherwise Settings -> *Profile and goals* -> *Body weight* / *Height*, parsed from
+  `82 kg` / `180 lbs` / `5'11` / `180 cm`. Without a weight the screen shows `-` instead of
+  inventing a number.
+- **Manual entries** - the + in the top bar adds a run timed elsewhere (duration, distance, note).
+- Finished runs live in `cardio/<id>.json` and sync with the rest of the data.
+
+## Check-ups
+
+Body measurements every few weeks, behind the **Check-ups** card on the main screen.
+
+- Fields: body weight, height, body fat %, resting HR, waist, notes - all free text. Accepts
+  `180 lbs` / `82 kg`, `5'11` / `180 cm`, `17%`, `85 cm` and converts when a number is needed.
+- **Reminder** - Settings -> *Check-ups*: on/off and *Remind every N days* (default 30). A
+  notification fires when the newest check-up is older than that (or, with no check-ups yet, N
+  days after reminders were first enabled), and repeats every N days until a new check-up is
+  logged. Tapping it opens the Check-ups screen. The reminder is armed as an inexact
+  `AlarmManager` alarm, so it fires with the app closed and is re-armed after a reboot or app
+  update.
+- Saving a check-up with a weight also updates the profile body weight, so the AI coach, the
+  calorie estimate and the program planner stay in step.
+- **Progress graph** - pick Weight / Body fat % / Resting HR / Waist to plot check-ups over time,
+  with high/low value ticks on the left and the first/last dates under the baseline. When a
+  progress photo was taken within 7 days of a check-up, that point is drawn as the photo instead
+  of a dot. Check-up rows also show BMI when both weight and height parse.
+
 ## Sound effects
 
 Every sound is a file in `app/src/main/res/raw/`. Replace the matching file (keep the resource

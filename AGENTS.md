@@ -53,13 +53,17 @@ Source root: `app/src/main/java/com/starreacher/app/`
   history + profile + photos).
 - `importer/MarkdownImporter.kt` — converts pasted markdown notes into programs.
 - `sync/` — `RemoteStorage` interface (`FtpRemoteStorage`, `SmbRemoteStorage`) and `SyncEngine`.
+- `notify/` — rest-timer and check-up notifications. `CheckupScheduler` arms an inexact
+  `AlarmManager` alarm for the next check-up; `CheckupAlarmReceiver` posts it and re-arms after
+  reboot/app update.
 
 ## Persistence and sync
 
 Everything lives under `filesDir/starreacher/` so each file can sync independently:
 
-- `workouts/<id>.json`, `history/<id>.json`, `photos/<id>.jpg` + `photos/<id>.json`
-- `settings.json`, `sync_state.json`, `active_session.json`
+- `workouts/<id>.json`, `history/<id>.json`, `photos/<id>.jpg` + `photos/<id>.json`,
+  `cardio/<id>.json`, `checkups/<id>.json`
+- `settings.json`, `sync_state.json`, `active_session.json`, `active_cardio.json`
 
 Rules to preserve when editing data code:
 

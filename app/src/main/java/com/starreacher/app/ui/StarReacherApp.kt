@@ -29,7 +29,9 @@ import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Face
+import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Send
 import androidx.compose.material.icons.filled.Settings
@@ -145,6 +147,8 @@ fun StarReacherApp(vm: StarReacherViewModel) {
             Screen.Workout -> WorkoutScreen(vm, snackbar)
             Screen.History -> HistoryScreen(vm, snackbar)
             Screen.Photos -> PhotosScreen(vm, snackbar)
+            Screen.Cardio -> CardioScreen(vm, snackbar)
+            Screen.Checkups -> CheckupsScreen(vm, snackbar)
             Screen.Settings -> SettingsScreen(vm, snackbar)
             Screen.Chat -> ChatScreen(vm, snackbar)
         }
@@ -167,11 +171,79 @@ fun StarReacherApp(vm: StarReacherViewModel) {
     }
 }
 
+@Composable
+private fun FitnessShortcuts(
+    cardioCount: Int,
+    cardioActive: Boolean,
+    lastCheckupAt: Long?,
+    onCardio: () -> Unit,
+    onCheckups: () -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Card(Modifier.weight(1f).clickable { onCardio() }) {
+            Column(Modifier.padding(12.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        Icons.Default.PlayArrow,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        "Cardio",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    when {
+                        cardioActive -> "Timer running"
+                        cardioCount == 0 -> "No runs yet"
+                        else -> "$cardioCount logged"
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+        Card(Modifier.weight(1f).clickable { onCheckups() }) {
+            Column(Modifier.padding(12.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        Icons.Default.Favorite,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        "Check-ups",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    lastCheckupAt?.let { "Last ${formatDay(it)}" } ?: "None yet",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ProgramsScreen(vm: StarReacherViewModel, snackbar: SnackbarHostState) {
     val programs by vm.programs.collectAsState()
     val session by vm.session.collectAsState()
+    val cardio by vm.cardio.collectAsState()
+    val activeCardio by vm.activeCardio.collectAsState()
+    val checkups by vm.checkups.collectAsState()
     var showNew by remember { mutableStateOf(false) }
 
     Scaffold(
@@ -221,6 +293,14 @@ private fun ProgramsScreen(vm: StarReacherViewModel, snackbar: SnackbarHostState
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                Spacer(Modifier.height(20.dp))
+                FitnessShortcuts(
+                    cardioCount = cardio.size,
+                    cardioActive = activeCardio != null,
+                    lastCheckupAt = checkups.maxOfOrNull { it.createdAt },
+                    onCardio = { vm.openCardio() },
+                    onCheckups = { vm.openCheckups() },
+                )
             }
         } else {
             LazyColumn(
@@ -228,6 +308,15 @@ private fun ProgramsScreen(vm: StarReacherViewModel, snackbar: SnackbarHostState
                 contentPadding = PaddingValues(12.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
+                item(key = "shortcuts") {
+                    FitnessShortcuts(
+                        cardioCount = cardio.size,
+                        cardioActive = activeCardio != null,
+                        lastCheckupAt = checkups.maxOfOrNull { it.createdAt },
+                        onCardio = { vm.openCardio() },
+                        onCheckups = { vm.openCheckups() },
+                    )
+                }
                 val active = session
                 if (active != null) {
                     item(key = "resume") {
@@ -964,13 +1053,21 @@ private fun SettingsScreen(vm: StarReacherViewModel, snackbar: SnackbarHostState
                     modifier = Modifier.weight(1f),
                 )
                 OutlinedTextField(
-                    value = draft.profile.goalWeight,
-                    onValueChange = { draft = draft.copy(profile = draft.profile.copy(goalWeight = it)) },
-                    label = { Text("Goal weight") },
+                    value = draft.profile.height,
+                    onValueChange = { draft = draft.copy(profile = draft.profile.copy(height = it)) },
+                    label = { Text("Height") },
                     singleLine = true,
                     modifier = Modifier.weight(1f),
                 )
             }
+            Spacer(Modifier.height(8.dp))
+            OutlinedTextField(
+                value = draft.profile.goalWeight,
+                onValueChange = { draft = draft.copy(profile = draft.profile.copy(goalWeight = it)) },
+                label = { Text("Goal weight") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
             Spacer(Modifier.height(8.dp))
             OutlinedTextField(
                 value = draft.profile.goal,
@@ -995,7 +1092,31 @@ private fun SettingsScreen(vm: StarReacherViewModel, snackbar: SnackbarHostState
             )
             Spacer(Modifier.height(6.dp))
             Text(
-                "Progress photos live behind the photo icon on the main screen.",
+                "Progress photos live behind the photo icon on the main screen. Weight and height feed the cardio calorie estimate; the newest check-up overrides them.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+
+            Spacer(Modifier.height(20.dp))
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.3f))
+            Spacer(Modifier.height(16.dp))
+
+            Text("Check-ups", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.height(4.dp))
+            SwitchRow("Check-up reminder", draft.checkupReminderEnabled) {
+                draft = draft.copy(checkupReminderEnabled = it)
+            }
+            OutlinedTextField(
+                value = draft.checkupReminderEveryDays.toString(),
+                onValueChange = { draft = draft.copy(checkupReminderEveryDays = it.toIntOrNull() ?: draft.checkupReminderEveryDays) },
+                label = { Text("Remind every N days") },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                "A reminder notification is posted when your last check-up is older than this. Check-ups live behind the Check-ups shortcut on the main screen.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -1181,3 +1302,6 @@ private fun formatWeight(weight: String): String {
 
 private fun formatTime(millis: Long): String =
     SimpleDateFormat("MMM d, HH:mm", Locale.getDefault()).format(Date(millis))
+
+private fun formatDay(millis: Long): String =
+    SimpleDateFormat("MMM d", Locale.getDefault()).format(Date(millis))

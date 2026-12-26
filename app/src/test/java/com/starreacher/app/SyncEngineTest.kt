@@ -2,6 +2,8 @@ package com.starreacher.app
 
 import com.starreacher.app.data.AppJson
 import com.starreacher.app.data.AppSettings
+import com.starreacher.app.data.CardioEntry
+import com.starreacher.app.data.Checkup
 import com.starreacher.app.data.WorkoutDay
 import com.starreacher.app.data.WorkoutProgram
 import com.starreacher.app.data.WorkoutStore
@@ -240,6 +242,23 @@ class SyncEngineTest {
         assertTrue(result.ok)
         assertEquals(listOf(name), result.downloaded)
         assertEquals("Edited Elsewhere", store.program(saved.id)?.name)
+    }
+
+    @Test
+    fun cardioAndCheckupsSyncIntoTheirOwnFolders() = runTest {
+        val store = tempStore()
+        store.saveSettings(settings())
+        val run = CardioEntry(kind = "Run", startedAt = 1_000L, finishedAt = 2_000L, distanceKm = 5.0)
+        val checkup = Checkup(createdAt = 1_000L, weight = "180 lbs")
+        store.saveCardio(run)
+        store.saveCheckup(checkup)
+        val remote = FakeRemote()
+        val result = SyncEngine(store) { remote }.sync(settings())
+        assertTrue(result.ok)
+        assertTrue(remote.files.containsKey("cardio/${run.id}.json"))
+        assertTrue(remote.files.containsKey("checkups/${checkup.id}.json"))
+        val pulled = AppJson.decodeFromString(CardioEntry.serializer(), remote.files["cardio/${run.id}.json"]!!.decodeToString())
+        assertEquals(5.0, pulled.distanceKm, 0.001)
     }
 
     @Test
