@@ -22,7 +22,6 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -34,7 +33,6 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -104,14 +102,10 @@ fun ProfileScreen(vm: StarReacherViewModel, snackbar: SnackbarHostState) {
         containerColor = Color.Transparent,
         contentColor = MaterialTheme.colorScheme.onBackground,
         snackbarHost = { SnackbarHost(snackbar) },
+        bottomBar = { StarBottomBar(vm, Screen.Profile) },
         topBar = {
-            TopAppBar(
+            StarTopBar(
                 title = { Text(settings.profile.displayName, maxLines = 1) },
-                navigationIcon = {
-                    IconButton(onClick = { vm.closeProfile() }) {
-                        Icon(Icons.Default.ArrowBack, contentDescription = "Back")
-                    }
-                },
                 actions = {
                     IconButton(onClick = { vm.saveProfile(draft) }, enabled = dirty) {
                         Icon(Icons.Default.Check, contentDescription = "Save profile")
@@ -126,7 +120,7 @@ fun ProfileScreen(vm: StarReacherViewModel, snackbar: SnackbarHostState) {
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             item(key = "head") {
-                Card(Modifier.fillMaxWidth()) {
+                StarCard(Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(16.dp)) {
                         Text(
                             settings.profile.displayName,
@@ -192,7 +186,7 @@ fun ProfileScreen(vm: StarReacherViewModel, snackbar: SnackbarHostState) {
                 val weekVolume = remember(history) { HistoryCalc.Stats.volumeThisWeek(history, now) }
                 val prs = remember(history) { HistoryCalc.Stats.totalPrs(history) }
                 if (total > 0) {
-                    Card(Modifier.fillMaxWidth()) {
+                    StarCard(Modifier.fillMaxWidth()) {
                         Column(Modifier.padding(14.dp)) {
                             Text(
                                 "Training",
@@ -235,7 +229,7 @@ fun ProfileScreen(vm: StarReacherViewModel, snackbar: SnackbarHostState) {
             }
 
             item(key = "reminders") {
-                Card(Modifier.fillMaxWidth()) {
+                StarCard(Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(16.dp)) {
                         ReminderSettingsSection(settings) { vm.saveSettings(it) }
                     }
@@ -243,7 +237,7 @@ fun ProfileScreen(vm: StarReacherViewModel, snackbar: SnackbarHostState) {
             }
 
             item(key = "goals") {
-                Card(Modifier.fillMaxWidth()) {
+                StarCard(Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
                             "Profile and goals",
@@ -354,7 +348,7 @@ private fun WeightGraphCard(points: List<WeightPoint>, photoFile: (ProgressPhoto
     val bitmaps = remember(points) {
         points.map { p -> p.photo?.let { PhotoProcessing.previewBitmap(photoFile(it), 96)?.asImageBitmap() } }
     }
-    Card(Modifier.fillMaxWidth()) {
+    StarCard(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(14.dp)) {
             Text(
                 "Weight progress",
@@ -515,7 +509,7 @@ private fun WeightGraphCard(points: List<WeightPoint>, photoFile: (ProgressPhoto
 
 @Composable
 private fun WeighInRow(entry: WeighIn, onDelete: () -> Unit) {
-    Card(Modifier.fillMaxWidth()) {
+    StarCard(Modifier.fillMaxWidth()) {
         Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text(

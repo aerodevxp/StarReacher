@@ -1,6 +1,7 @@
 package com.starreacher.app.data
 
 import kotlinx.serialization.Serializable
+import java.util.Locale
 
 /**
  * One food in the user's library. Values are per [servingLabel] ("100 g", "1 bar") so a scanned
@@ -79,6 +80,44 @@ object DietCalc {
     fun entriesOn(entries: List<DiaryEntry>, millis: Long): List<DiaryEntry> {
         val key = dayKey(millis)
         return entries.filter { dayKey(it.at) == key }.sortedBy { it.at }
+    }
+
+    /** The last [limit] distinct foods logged, newest first, for the empty search state. Uses
+     * the library copy when it still exists and falls back to the diary snapshot otherwise. */
+    fun recentFoods(diary: List<DiaryEntry>, foods: List<Food>, limit: Int = 5): List<Food> {
+        val byId = foods.associateBy { it.id }
+        val seen = HashSet<String>()
+        val out = ArrayList<Food>()
+        for (entry in diary.sortedByDescending { it.at }) {
+            val key = entry.foodId.ifBlank { entry.name.lowercase(Locale.US) }
+            if (!seen.add(key)) continue
+            out += byId[entry.foodId] ?: foodFromEntry(entry)
+            if (out.size >= limit) break
+        }
+        return out
+    }
+
+    private fun foodFromEntry(entry: DiaryEntry): Food {
+        val s = entry.servings.takeIf { it > 0.0 } ?: 1.0
+        return Food(
+            id = entry.foodId.ifBlank { "diary-" + entry.id },
+            name = entry.name,
+            servingLabel = "1 serving",
+            kcal = entry.kcal / s,
+            proteinG = entry.proteinG / s,
+            carbsG = entry.carbsG / s,
+            fatG = entry.fatG / s,
+        )
+    }
+
+    /** Remote hits minus anything the local library already has (by barcode or by name). */
+    fun dedupeRemote(local: List<Food>, remote: List<Food>): List<Food> {
+        val codes = local.map { it.barcode.trim() }.filter { it.isNotEmpty() }.toSet()
+        val names = local.map { it.name.trim().lowercase(Locale.US) }.filter { it.isNotEmpty() }.toSet()
+        return remote.filter { f ->
+            (f.barcode.isBlank() || f.barcode.trim() !in codes) &&
+                f.name.trim().lowercase(Locale.US) !in names
+        }
     }
 
     /**

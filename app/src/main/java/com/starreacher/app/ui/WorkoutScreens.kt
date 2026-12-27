@@ -44,7 +44,6 @@ import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -63,7 +62,6 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -146,7 +144,7 @@ fun WorkoutScreen(vm: StarReacherViewModel, snackbar: SnackbarHostState) {
         contentColor = MaterialTheme.colorScheme.onBackground,
         snackbarHost = { SnackbarHost(snackbar) },
         topBar = {
-            TopAppBar(
+            StarTopBar(
                 title = {
                     Column {
                         Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -281,7 +279,7 @@ private fun WorkingBody(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item(key = "current") {
-            Card(Modifier.fillMaxWidth()) {
+            StarCard(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(16.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
@@ -580,7 +578,7 @@ private fun RestBody(
 
         if (nextExercise != null && nextSet != null) {
             Spacer(Modifier.height(18.dp))
-            Card(Modifier.fillMaxWidth()) {
+            StarCard(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(14.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -745,7 +743,7 @@ private fun SessionWheelCard(session: WorkoutSession, onJump: (Int, Int, Boolean
 
     val selected = items.getOrNull(selectedIndex) ?: items[currentIndex]
 
-    Card(Modifier.fillMaxWidth()) {
+    StarCard(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(12.dp)) {
             Text(
                 "Go to set",
@@ -889,7 +887,7 @@ private fun SummaryBody(vm: StarReacherViewModel, entry: HistoryEntry, modifier:
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item(key = "head") {
-            Card(Modifier.fillMaxWidth()) {
+            StarCard(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(16.dp)) {
                     Text(
                         "Workout complete",
@@ -929,7 +927,7 @@ private fun SummaryBody(vm: StarReacherViewModel, entry: HistoryEntry, modifier:
 
         if (entry.note.isNotBlank()) {
             item(key = "workout-note") {
-                Card(Modifier.fillMaxWidth()) {
+                StarCard(Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(12.dp)) {
                         Text(
                             "Workout note",
@@ -944,7 +942,7 @@ private fun SummaryBody(vm: StarReacherViewModel, entry: HistoryEntry, modifier:
         }
 
         items(groups.keys.toList(), key = { it }) { name ->
-            Card(Modifier.fillMaxWidth()) {
+            StarCard(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(12.dp)) {
                     Text(
                         name.ifBlank { "Exercise" },
@@ -1043,7 +1041,7 @@ private fun CoachNoteCard(
     onRequest: () -> Unit,
 ) {
     val busy = busyId == entry.id
-    Card(Modifier.fillMaxWidth()) {
+    StarCard(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(14.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -1105,7 +1103,7 @@ private fun CoachNoteCard(
 /** Banner shown on the programs list when a workout is still open. */
 @Composable
 fun ResumeCard(session: WorkoutSession, onResume: () -> Unit) {
-    Card(Modifier.fillMaxWidth().clickable { onResume() }) {
+    StarCard(Modifier.fillMaxWidth().clickable { onResume() }) {
         Row(
             modifier = Modifier.padding(14.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -1153,7 +1151,7 @@ fun HistoryScreen(vm: StarReacherViewModel, snackbar: SnackbarHostState) {
         contentColor = MaterialTheme.colorScheme.onBackground,
         snackbarHost = { SnackbarHost(snackbar) },
         topBar = {
-            TopAppBar(
+            StarTopBar(
                 title = { Text("History") },
                 navigationIcon = {
                     IconButton(onClick = { vm.closeHistory() }) {
@@ -1209,7 +1207,7 @@ private fun HistoryCard(
     onDelete: () -> Unit,
     onAskAdvice: () -> Unit,
 ) {
-    Card(Modifier.fillMaxWidth().clickable { onToggle() }) {
+    StarCard(Modifier.fillMaxWidth().clickable { onToggle() }) {
         Column(Modifier.padding(14.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
@@ -1329,7 +1327,7 @@ private fun HistoryCard(
 /** Small editable note panel shown during a session. */
 @Composable
 private fun NoteCard(label: String, note: String, onEdit: () -> Unit) {
-    Card(Modifier.fillMaxWidth()) {
+    StarCard(Modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,

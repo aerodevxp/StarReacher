@@ -39,8 +39,10 @@ Source root: `app/src/main/java/com/starreacher/app/`
   sync, session, history, photos, chat, and busy/error flags. Screens are plain Compose functions
   that collect these flows.
 - `ui/StarReacherApp.kt`, `ui/WorkoutScreens.kt`, `ui/ProgressScreens.kt` — navigation + screens.
-  `Starfield.kt` and `Theme.kt` cover visuals. There is no Navigation library; the current screen is a
-  `sealed interface Screen` held in the ViewModel.
+  `Starfield.kt` and `Theme.kt` cover visuals, `StarWidgets.kt` holds the shared `StarCard`,
+  `StarTopBar` and `StarBottomBar` (the bottom bar is the Workouts / Cardio / Nutrition / Profile
+  tab strip). There is no Navigation library; the current screen is a `sealed interface Screen`
+  held in the ViewModel.
 - `data/AppRepository.kt` — single entry point for the UI and the AI agent. Implements `AgentHost`;
   owns stores and exposes suspend helpers.
 - `data/WorkoutStore.kt` — filesystem persistence (see below). Use this for all file I/O.
@@ -53,6 +55,9 @@ Source root: `app/src/main/java/com/starreacher/app/`
   `AgentHost`), `CoachAdvisor` (post-session notes), `ProgramPlanner` (new program iterations from
   history + profile + photos), `ModelCatalog` (`GET /models` for the Settings model picker).
 - `importer/MarkdownImporter.kt` — converts pasted markdown notes into programs.
+- `update/Updater.kt` — GitHub release check (`/releases`) with an Atom-feed fallback
+  (`/releases.atom`, used when the unauthenticated API hits its 60/hour 403), plus APK download
+  and install via `FileProvider`.
 - `nutrition/OpenFoodFacts.kt` — barcode lookup (`/api/v2/product/<code>.json`) and name search
   (`/cgi/search.pl`) against OpenFoodFacts; free, no API key. Per-100 g values are scaled to the
   product's serving size when it names one. Parsing is pure (`parseProduct`/`parseSearch`) and
@@ -118,6 +123,9 @@ Run `./gradlew :app:testDebugUnitTest` after any change to data, sync, import, o
 - Kotlin official style; 4-space indent, trailing commas are common.
 - UI state is exposed as immutable `StateFlow`; mutating code stays in the ViewModel/Repository,
   not in composables.
+- Panels use `StarCard`, not Material `Card`, and screens use `StarTopBar` so the starfield shows
+  through; all surface containers are set to navy in `Theme.kt` so Material defaults never fall
+  back to purple-grey.
 - Prefer pure helper objects (`RestTimes`, `ProgressDigest`, `HistoryCalc`) for logic that can be
   unit-tested without Android.
 - Do **not** commit `local.properties`, build output, signing keys, or `.env`-style files; they are

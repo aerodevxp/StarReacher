@@ -59,7 +59,9 @@ import com.starreacher.app.nutrition.OpenFoodFacts
 import com.starreacher.app.sync.SyncResult
 import com.starreacher.app.widget.StarWidgetProvider
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -1457,19 +1459,29 @@ class StarReacherViewModel(app: Application) : AndroidViewModel(app) {
         _scanPrefill.value = null
     }
 
-    /** Searches OpenFoodFacts by name; hits arrive through [remoteFoods]. */
+    private var foodSearchJob: Job? = null
+
+    /**
+     * Auto-search as the user types. A short debounce avoids one request per keystroke, the last
+     * query wins, and hits that are already in the library are dropped before they reach
+     * [remoteFoods] so the UI can list saved foods first.
+     */
     fun searchOpenFoodFacts(query: String) {
         val q = query.trim()
-        if (q.isEmpty()) {
+        foodSearchJob?.cancel()
+        if (q.length < 2) {
+            _foodBusy.value = false
             _remoteFoods.value = null
             return
         }
-        viewModelScope.launch {
+        foodSearchJob = viewModelScope.launch {
+            delay(350)
             _foodBusy.value = true
             val hits = runCatching { OpenFoodFacts.search(q) }.getOrDefault(emptyList())
-            _foodBusy.value = false
-            _remoteFoods.value = hits
-            if (hits.isEmpty()) _message.value = "No OpenFoodFacts match"
+            if (isActive) {
+                _remoteFoods.value = DietCalc.dedupeRemote(repo.foods.value, hits)
+                _foodBusy.value = false
+            }
         }
     }
 

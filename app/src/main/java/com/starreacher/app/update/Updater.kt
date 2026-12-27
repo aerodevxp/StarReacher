@@ -57,6 +57,7 @@ private data class GhRelease(
 object Updater {
     const val REPO = "aerodevxp/StarReacher"
     private const val RELEASES_URL = "https://api.github.com/repos/$REPO/releases?per_page=10"
+    private const val ATOM_URL = "https://github.com/$REPO/releases.atom"
     private const val UPDATE_DIR = "updates"
 
     private val json = Json {
@@ -124,28 +125,101 @@ object Updater {
         val releases = runCatching {
             json.decodeFromString(ListSerializer(GhRelease.serializer()), payload)
         }.getOrNull() ?: return null
-        val infos = releases.mapNotNull { toUpdateInfo(it) }
+        return pickNewest(releases.mapNotNull { toUpdateInfo(it) }, currentVersion)
+    }
+
+    /**
+     * Parses the releases Atom feed (`/releases.atom`). The unauthenticated REST API allows only
+     * 60 requests an hour per IP and answers 403 once that is spent; the feed is not limited.
+     *
+     * The feed has no asset list, so the APK URL is built from the release tag and the name the
+     * release workflow always uses (`starreacher-<version>.apk`).
+     */
+    fun pickFromAtom(xml: String, currentVersion: String): UpdateInfo? {
+        val entries = Regex("<entry>(.*?)</entry>", RegexOption.DOT_MATCHES_ALL)
+            .findAll(xml)
+            .map { it.groupValues[1] }
+            .toList()
+        val infos = entries.mapNotNull { entry ->
+            val tag = Regex("releases/tag/([A-Za-z0-9._-]+)").find(entry)?.groupValues?.get(1)
+                ?: return@mapNotNull null
+            val version = extractVersion(tag) ?: return@mapNotNull null
+            val title = Regex("<title>(.*?)</title>", RegexOption.DOT_MATCHES_ALL)
+                .find(entry)?.groupValues?.get(1).orEmpty()
+            val content = Regex("<content[^>]*>(.*?)</content>", RegexOption.DOT_MATCHES_ALL)
+                .find(entry)?.groupValues?.get(1).orEmpty()
+            val apkName = "starreacher-$version.apk"
+            UpdateInfo(
+                version = version,
+                tag = tag,
+                notes = cleanHtml(content).ifBlank { cleanHtml(title) },
+                apkUrl = "https://github.com/$REPO/releases/download/$tag/$apkName",
+                apkName = apkName,
+            )
+        }
+        return pickNewest(infos, currentVersion)
+    }
+
+    private fun pickNewest(infos: List<UpdateInfo>, currentVersion: String): UpdateInfo? {
         val newer = infos.filter { isNewer(it.version, currentVersion) }
         if (newer.isEmpty()) return null
         val stable = newer.filterNot { it.version.contains('-') }
         return (stable.ifEmpty { newer }).maxWithOrNull { x, y -> compareVersions(x.version, y.version) }
     }
 
+    private fun cleanHtml(raw: String): String =
+        raw.replace(Regex("(?s)<[^>]+>"), " ")
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&quot;", "\"")
+            .replace("&#39;", "'")
+            .replace("&amp;", "&")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+
     suspend fun check(currentVersion: String = BuildConfig.VERSION_NAME): UpdateInfo? =
         withContext(Dispatchers.IO) {
-            val request = Request.Builder()
-                .url(RELEASES_URL)
-                .header("Accept", "application/vnd.github+json")
-                .header("User-Agent", "StarReacher/$currentVersion")
-                .build()
-            http.newCall(request).execute().use { response ->
-                val body = response.body?.string().orEmpty()
-                if (!response.isSuccessful) {
-                    throw IOException("GitHub returned ${response.code}")
+            try {
+                fetch(RELEASES_URL, "application/vnd.github+json", currentVersion) { body ->
+                    pickFromJson(body, currentVersion)
                 }
-                pickFromJson(body, currentVersion)
+            } catch (apiError: IOException) {
+                // 403 = unauthenticated rate limit. Fall back to the Atom feed, which is not
+                // capped the same way; if that fails too, surface the original error.
+                try {
+                    fetch(ATOM_URL, "application/atom+xml", currentVersion) { body ->
+                        pickFromAtom(body, currentVersion)
+                    }
+                } catch (feedError: Exception) {
+                    throw apiError
+                }
             }
         }
+
+    private inline fun fetch(
+        url: String,
+        accept: String,
+        currentVersion: String,
+        handle: (String) -> UpdateInfo?,
+    ): UpdateInfo? {
+        val request = Request.Builder()
+            .url(url)
+            .header("Accept", accept)
+            .header("User-Agent", "StarReacher/$currentVersion")
+            .build()
+        http.newCall(request).execute().use { response ->
+            val body = response.body?.string().orEmpty()
+            if (!response.isSuccessful) {
+                val hint = if (response.code == 403 || response.code == 429) {
+                    " (rate limited)"
+                } else {
+                    ""
+                }
+                throw IOException("GitHub returned ${response.code}$hint")
+            }
+            return handle(body)
+        }
+    }
 
     suspend fun download(context: Context, info: UpdateInfo): File = withContext(Dispatchers.IO) {
         val dir = File(context.cacheDir, UPDATE_DIR).apply { mkdirs() }

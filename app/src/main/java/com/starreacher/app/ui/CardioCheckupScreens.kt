@@ -36,7 +36,6 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -51,7 +50,6 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -121,14 +119,10 @@ fun CardioScreen(vm: StarReacherViewModel, snackbar: SnackbarHostState) {
         containerColor = Color.Transparent,
         contentColor = MaterialTheme.colorScheme.onBackground,
         snackbarHost = { SnackbarHost(snackbar) },
+        bottomBar = { StarBottomBar(vm, Screen.Cardio) },
         topBar = {
-            TopAppBar(
+            StarTopBar(
                 title = { Text("Cardio") },
-                navigationIcon = {
-                    IconButton(onClick = { vm.closeCardio() }) {
-                        Icon(Icons.Default.ArrowBack, contentDescription = "Back")
-                    }
-                },
                 actions = {
                     IconButton(onClick = { showAdd = true }) {
                         Icon(Icons.Default.Add, contentDescription = "Add run manually")
@@ -157,7 +151,7 @@ fun CardioScreen(vm: StarReacherViewModel, snackbar: SnackbarHostState) {
                         CardioCalc.weekTotals(cardio, System.currentTimeMillis())
                     }
                     if (km > 0.0) {
-                        Card(Modifier.fillMaxWidth()) {
+                        StarCard(Modifier.fillMaxWidth()) {
                             Column(Modifier.padding(14.dp)) {
                                 Text(
                                     "This week",
@@ -221,7 +215,7 @@ private fun StartCardioCard(vm: StarReacherViewModel) {
             grants[Manifest.permission.ACCESS_COARSE_LOCATION] == true
         vm.startCardio(kind, autoTrack = granted)
     }
-    Card(Modifier.fillMaxWidth()) {
+    StarCard(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp)) {
             Text(
                 "Going out?",
@@ -311,7 +305,7 @@ private fun ActiveCardioCard(
     val pace = CardioCalc.formatPace(elapsed, active.distanceKm)
     val speed = CardioCalc.speedKmh(elapsed, active.distanceKm)
 
-    Card(Modifier.fillMaxWidth()) {
+    StarCard(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp)) {
             Text(
                 if (active.isPaused) "${active.kind} · paused" else active.kind,
@@ -445,7 +439,7 @@ private fun EstimateCell(label: String, value: String) {
 @Composable
 private fun CardioRow(entry: CardioEntry, onDelete: () -> Unit) {
     val pace = CardioCalc.formatPace(entry.durationMs, entry.distanceKm)
-    Card(Modifier.fillMaxWidth()) {
+    StarCard(Modifier.fillMaxWidth()) {
         Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text(
@@ -603,7 +597,7 @@ fun CheckupsScreen(vm: StarReacherViewModel, snackbar: SnackbarHostState) {
         contentColor = MaterialTheme.colorScheme.onBackground,
         snackbarHost = { SnackbarHost(snackbar) },
         topBar = {
-            TopAppBar(
+            StarTopBar(
                 title = { Text("Check-ups") },
                 navigationIcon = {
                     IconButton(onClick = { vm.closeCheckups() }) {
@@ -727,7 +721,7 @@ private fun CheckupGraphCard(
     }
     val unit = HealthCalc.unitOf(metric)
 
-    Card(Modifier.fillMaxWidth()) {
+    StarCard(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(14.dp)) {
             Text(
                 "Progress",
@@ -925,7 +919,7 @@ private fun CheckupRow(
     }
     val bitmap = remember(photo) { photo?.let { PhotoProcessing.previewBitmap(photoFile(it), 160) } }
 
-    Card(Modifier.fillMaxWidth()) {
+    StarCard(Modifier.fillMaxWidth()) {
         Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
             if (bitmap != null) {
                 Image(

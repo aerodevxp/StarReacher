@@ -128,6 +128,43 @@ class DietCalcTest {
     }
 
     @Test
+    fun recentFoodsKeepsTheLastFiveDistinctAndPrefersTheLibrary() {
+        val now = System.currentTimeMillis()
+        val oats = Food(id = "f1", name = "Oats", kcal = 150.0)
+        val diary = listOf(
+            DiaryEntry(at = now - 3 * day, foodId = "f2", name = "Pizza", kcal = 500.0),
+            DiaryEntry(at = now - 2 * day, foodId = "f1", name = "Oats", kcal = 150.0),
+            DiaryEntry(at = now - 1 * day, foodId = "f1", name = "Oats", kcal = 150.0),
+            DiaryEntry(at = now, foodId = "gone", name = "Deleted bar", kcal = 200.0),
+        )
+        val recents = DietCalc.recentFoods(diary, listOf(oats), limit = 5)
+        // Newest first, one entry per food: Deleted bar (diary snapshot), Oats (library copy),
+        // Pizza (snapshot since it is not in the library).
+        assertEquals(listOf("Deleted bar", "Oats", "Pizza"), recents.map { it.name })
+        assertEquals(150.0, recents[1].kcal, 0.01)
+        assertEquals("f1", recents[1].id)
+    }
+
+    @Test
+    fun recentFoodsOnAnEmptyDiaryIsEmpty() {
+        assertTrue(DietCalc.recentFoods(emptyList(), listOf(Food(name = "Oats"))).isEmpty())
+    }
+
+    @Test
+    fun dedupeRemoteDropsHitsAlreadyInTheLibrary() {
+        val local = listOf(Food(name = "Nutella", barcode = "3017620422003"))
+        val remote = listOf(
+            Food(name = "Nutella", barcode = "3017620422003"),
+            Food(name = "nutella", barcode = "999"),
+            Food(name = "Other", barcode = "555"),
+        )
+        val out = DietCalc.dedupeRemote(local, remote)
+        assertEquals(1, out.size)
+        assertEquals("Other", out[0].name)
+        assertTrue(DietCalc.dedupeRemote(local, remote).none { it.barcode == "3017620422003" })
+    }
+
+    @Test
     fun parseNumberHandlesCommaDecimals() {
         assertEquals(1.5, DietCalc.parseNumber("1,5")!!, 0.001)
         assertEquals(250.0, DietCalc.parseNumber("250")!!, 0.001)

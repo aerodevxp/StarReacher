@@ -18,10 +18,8 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Card
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -34,7 +32,6 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -59,7 +56,9 @@ import java.util.Locale
 /**
  * Beta nutrition tracker: a food library plus a daily diary with calorie and protein targets.
  * A scanned barcode that matches a saved food logs it straight away; an unknown code opens the
- * add-food dialog prefilled with the code so it can be saved to the library.
+ * add-food dialog prefilled with the code so it can be saved to the library. Typing in the search
+ * box queries the library first and OpenFoodFacts automatically; an empty box lists the last five
+ * foods that were logged.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -83,15 +82,22 @@ fun DietScreen(vm: StarReacherViewModel, snackbar: SnackbarHostState) {
     LaunchedEffect(scanPrefill) {
         if (!scanPrefill.isNullOrBlank()) addOpen = true
     }
+    // OpenFoodFacts is searched as the query changes; the ViewModel debounces and cancels stale calls.
+    LaunchedEffect(query) { vm.searchOpenFoodFacts(query) }
 
     val today = remember(diary) { DietCalc.entriesOn(diary, System.currentTimeMillis()) }
     val totals = remember(today) { DietCalc.totals(today) }
+    val recents = remember(diary, foods) { DietCalc.recentFoods(diary, foods, 5) }
     val filtered = remember(foods, query) {
         val q = query.trim().lowercase()
-        if (q.isEmpty()) foods else foods.filter {
-            it.name.lowercase().contains(q) ||
-                it.brand.lowercase().contains(q) ||
-                it.barcode.contains(q)
+        if (q.isEmpty()) {
+            emptyList()
+        } else {
+            foods.filter {
+                it.name.lowercase().contains(q) ||
+                    it.brand.lowercase().contains(q) ||
+                    it.barcode.contains(q)
+            }
         }
     }
     val baseline = remember(settings, checkups, weighIns) {
@@ -114,20 +120,14 @@ fun DietScreen(vm: StarReacherViewModel, snackbar: SnackbarHostState) {
         containerColor = Color.Transparent,
         contentColor = MaterialTheme.colorScheme.onBackground,
         snackbarHost = { SnackbarHost(snackbar) },
+        bottomBar = { StarBottomBar(vm, Screen.Diet) },
         topBar = {
-            TopAppBar(
+            StarTopBar(
                 title = { Text("Nutrition (beta)") },
-                navigationIcon = {
-                    IconButton(onClick = { vm.closeDiet() }) {
-                        Icon(Icons.Default.ArrowBack, contentDescription = "Back")
-                    }
-                },
                 actions = {
-                    IconButton(onClick = {
+                    TextButton(onClick = {
                         scanLauncher.launch(ScanOptions().setPrompt("Scan a food barcode"))
-                    }) {
-                        Icon(Icons.Default.Add, contentDescription = "Scan barcode")
-                    }
+                    }) { Text("Scan") }
                     IconButton(onClick = { vm.clearScanPrefill(); addOpen = true }) {
                         Icon(Icons.Default.Add, contentDescription = "Add food")
                     }
@@ -141,7 +141,7 @@ fun DietScreen(vm: StarReacherViewModel, snackbar: SnackbarHostState) {
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             item(key = "today") {
-                Card(Modifier.fillMaxWidth()) {
+                StarCard(Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(16.dp)) {
                         Text(
                             "Today",
@@ -206,7 +206,7 @@ fun DietScreen(vm: StarReacherViewModel, snackbar: SnackbarHostState) {
                     )
                 }
                 items(today, key = { it.id }) { entry ->
-                    Card(Modifier.fillMaxWidth()) {
+                    StarCard(Modifier.fillMaxWidth()) {
                         Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
                             Column(Modifier.weight(1f)) {
                                 Text(
@@ -241,7 +241,7 @@ fun DietScreen(vm: StarReacherViewModel, snackbar: SnackbarHostState) {
 
             item(key = "library-head") {
                 Text(
-                    "Food library",
+                    if (query.isBlank()) "Recent foods" else "Food library",
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.primary,
@@ -256,107 +256,77 @@ fun DietScreen(vm: StarReacherViewModel, snackbar: SnackbarHostState) {
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
-                    if (query.isNotBlank()) {
-                        Spacer(Modifier.height(6.dp))
-                        OutlinedButton(
-                            enabled = !foodBusy,
-                            onClick = { vm.searchOpenFoodFacts(query) },
-                        ) {
-                            Text(if (foodBusy) "Searching OpenFoodFacts…" else "Search OpenFoodFacts")
-                        }
-                    }
-                }
-            }
-            if (filtered.isEmpty()) {
-                item(key = "empty") {
+                    Spacer(Modifier.height(4.dp))
                     Text(
-                        if (foods.isEmpty()) {
-                            "No foods yet. Tap + to add one, or scan a barcode to build your library."
-                        } else {
-                            "No foods match \"${query.trim()}\"."
+                        when {
+                            foodBusy -> "Searching OpenFoodFacts…"
+                            query.isBlank() -> "Your last 5 foods. Type to search your library and OpenFoodFacts."
+                            else -> "Saved foods first, then OpenFoodFacts."
                         },
-                        style = MaterialTheme.typography.bodyMedium,
+                        style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-            } else {
-                items(filtered, key = { it.id }) { food ->
-                    Card(Modifier.fillMaxWidth().clickable { logFor = food }) {
-                        Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Column(Modifier.weight(1f)) {
-                                Text(
-                                    food.name.ifBlank { "Food" },
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                )
-                                Text(
-                                    listOfNotNull(
-                                        food.brand.takeIf { it.isNotBlank() },
-                                        food.servingLabel.takeIf { it.isNotBlank() },
-                                        String.format(Locale.US, "%.0f kcal", food.kcal),
-                                        String.format(Locale.US, "P %.0f", food.proteinG),
-                                    ).joinToString(" · "),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                            IconButton(onClick = { vm.deleteFood(food.id) }) {
-                                Icon(Icons.Default.Delete, contentDescription = "Delete food")
-                            }
-                        }
+            }
+            if (query.isBlank()) {
+                if (recents.isEmpty()) {
+                    item(key = "empty") {
+                        Text(
+                            "No foods yet. Tap + to add one, or scan a barcode to build your library.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                } else {
+                    items(recents, key = { "recent-${it.id}" }) { food ->
+                        FoodRow(
+                            food = food,
+                            onClick = { logFor = food },
+                            onDelete = if (foods.any { it.id == food.id }) {
+                                { vm.deleteFood(food.id) }
+                            } else {
+                                null
+                            },
+                        )
                     }
                 }
-            }
-            val hits = remoteFoods
-            if (hits != null) {
-                item(key = "off-head") {
-                    Text(
-                        if (hits.isEmpty()) "No OpenFoodFacts results" else "OpenFoodFacts results",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.primary,
-                    )
+            } else {
+                if (filtered.isEmpty()) {
+                    item(key = "empty") {
+                        Text(
+                            if (foodBusy) "Looking for \"${query.trim()}\"…"
+                            else "No saved foods match \"${query.trim()}\".",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                } else {
+                    items(filtered, key = { it.id }) { food ->
+                        FoodRow(
+                            food = food,
+                            onClick = { logFor = food },
+                            onDelete = { vm.deleteFood(food.id) },
+                        )
+                    }
                 }
-                items(hits.size, key = { "off-$it" }) { index ->
-                    val food = hits[index]
-                    Card(Modifier.fillMaxWidth().clickable { vm.acceptRemoteFood(food) }) {
-                        Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Column(Modifier.weight(1f)) {
-                                Text(
-                                    food.name.ifBlank { "Food" },
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                Text(
-                                    listOfNotNull(
-                                        food.brand.takeIf { it.isNotBlank() },
-                                        food.servingLabel.takeIf { it.isNotBlank() },
-                                        String.format(Locale.US, "%.0f kcal", food.kcal),
-                                        String.format(
-                                            Locale.US,
-                                            "P %.0f C %.0f F %.0f",
-                                            food.proteinG,
-                                            food.carbsG,
-                                            food.fatG,
-                                        ),
-                                    ).joinToString(" · "),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                            Text(
-                                "Log",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.padding(start = 8.dp),
-                            )
-                        }
+                val hits = remoteFoods
+                if (!hits.isNullOrEmpty()) {
+                    item(key = "off-head") {
+                        Text(
+                            "OpenFoodFacts results",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                    items(hits.size, key = { "off-$it" }) { index ->
+                        val food = hits[index]
+                        FoodRow(
+                            food = food,
+                            onClick = { vm.acceptRemoteFood(food) },
+                            onDelete = null,
+                            actionLabel = "Log",
+                        )
                     }
                 }
             }
@@ -587,4 +557,55 @@ private fun FoodDialog(
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
     )
+}
+
+@Composable
+private fun FoodRow(
+    food: Food,
+    onClick: () -> Unit,
+    onDelete: (() -> Unit)?,
+    actionLabel: String? = null,
+) {
+    StarCard(Modifier.fillMaxWidth().clickable(onClick = onClick)) {
+        Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(
+                    food.name.ifBlank { "Food" },
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    listOfNotNull(
+                        food.brand.takeIf { it.isNotBlank() },
+                        food.servingLabel.takeIf { it.isNotBlank() },
+                        String.format(Locale.US, "%.0f kcal", food.kcal),
+                        String.format(
+                            Locale.US,
+                            "P %.0f C %.0f F %.0f",
+                            food.proteinG,
+                            food.carbsG,
+                            food.fatG,
+                        ),
+                    ).joinToString(" · "),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            when {
+                onDelete != null -> IconButton(onClick = onDelete) {
+                    Icon(Icons.Default.Delete, contentDescription = "Delete food")
+                }
+                actionLabel != null -> Text(
+                    actionLabel,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.padding(start = 8.dp),
+                )
+            }
+        }
+    }
 }

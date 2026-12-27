@@ -195,18 +195,21 @@ weekdays at the chosen hour/minute (no days picked means every day). Both are ba
 
 ## Nutrition (beta)
 
-The list icon opens **Nutrition (beta)**: a small food library (`foods/<id>.json`) plus a diary
-(`diary/<id>.json`) and daily calorie/protein targets.
+**Nutrition (beta)** is its own pane: the **Nutrition** tab in the bottom bar on Workouts, Cardio
+and Profile opens a small food library (`foods/<id>.json`) plus a diary (`diary/<id>.json`) and
+daily calorie/protein targets.
 
 - **Barcode scan** - the barcode button opens the camera through `zxing-android-embedded`. A code
   already in the library logs one serving straight away; otherwise it is looked up on
   **OpenFoodFacts** and the matched product is saved to the library and logged. Only a code
   OpenFoodFacts does not know opens the add-food dialog prefilled with it.
-- **OpenFoodFacts search** - type a name in the library search box and tap *Search OpenFoodFacts*
-  to pull matching products. Values are converted from the per-100 g figures OpenFoodFacts stores
-  to the serving size the entry names (or left per 100 g when it names none). Tap a hit to save it
-  and log one serving. OpenFoodFacts is contributor-entered data, so check the label when it
-  matters.
+- **Auto-search** - typing in the search box queries the library immediately and OpenFoodFacts
+  after a short pause (the last keystroke wins, stale replies are dropped). Saved foods are listed
+  first, then OpenFoodFacts hits that are not already in the library. An empty box lists your
+  **last 5 logged foods** instead of the whole library. Values are converted from the per-100 g
+  figures OpenFoodFacts stores to the serving size the entry names (or left per 100 g when it
+  names none). Tap a hit to save it and log one serving. OpenFoodFacts is contributor-entered
+  data, so check the label when it matters.
 - **Food dialog** - name, brand, serving label ("100 g", "1 bar"), kcal and protein/carbs/fat.
   Tap a food to log it in servings.
 - **Today card** - kcal against the target with a progress bar, plus protein/carbs/fat totals.
@@ -239,7 +242,10 @@ media volume, and are picked up by `scrcpy --audio-source=playback` when mirrori
 Each one has its own switch in Settings → Workout mode.
 
 The checked-in files are synthesized placeholders (a retro arpeggio, a two-strike bell, and two
-spoken announcer lines). Any real clips you want to use are yours to supply — drop them in.
+spoken announcer lines). Any real clips you want to use are yours to supply — drop them in. They
+are all normalised to about -15 LUFS with a -1 dBFS ceiling, so the set-done chime no longer blasts
+over the rest of them; re-normalise if you swap one out (`ffmpeg -i in.wav -af ebur128` to measure,
+then a plain `volume=` gain).
 
 ## In-app updates
 
@@ -249,7 +255,11 @@ Settings → **Updates** (or
 the *Check for updates* button) reads the published releases from
 `github.com/aerodevxp/StarReacher` via the GitHub API and offers the newest release whose version
 is higher than the running `versionName` (a stable release beats a pre-release of the same number;
-releases without an `.apk` asset or a version number are ignored). *Install* downloads the APK into
+releases without an `.apk` asset or a version number are ignored). The unauthenticated GitHub
+API allows only 60 requests an hour per IP and answers `403` once that is spent (the app shows
+`GitHub returned 403 (rate limited)`); when that happens the check falls back to the release
+Atom feed (`/releases.atom`), which is not capped, and builds the `starreacher-<version>.apk`
+download URL from the tag the same way the release workflow names the asset. *Install* downloads the APK into
 the app cache, shares it through a `FileProvider` (`com.starreacher.app.updates`), and hands it to
 the system package installer — the first time, Android may ask you to allow **install unknown apps**
 for Star Reacher.

@@ -41,7 +41,6 @@ import androidx.compose.material.icons.filled.Send
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -62,7 +61,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -191,7 +189,7 @@ private fun FitnessShortcuts(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Card(Modifier.weight(1f).clickable { onCardio() }) {
+        StarCard(Modifier.weight(1f).clickable { onCardio() }) {
             Column(Modifier.padding(12.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(
@@ -218,7 +216,7 @@ private fun FitnessShortcuts(
                 )
             }
         }
-        Card(Modifier.weight(1f).clickable { onCheckups() }) {
+        StarCard(Modifier.weight(1f).clickable { onCheckups() }) {
             Column(Modifier.padding(12.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(
@@ -261,16 +259,11 @@ private fun ProgramsScreen(vm: StarReacherViewModel, snackbar: SnackbarHostState
         containerColor = Color.Transparent,
         contentColor = MaterialTheme.colorScheme.onBackground,
         snackbarHost = { SnackbarHost(snackbar) },
+        bottomBar = { StarBottomBar(vm, Screen.Programs) },
         topBar = {
-            TopAppBar(
+            StarTopBar(
                 title = { Text("Star Reacher") },
                 actions = {
-                    IconButton(onClick = { vm.openProfile() }) {
-                        Icon(Icons.Default.Person, contentDescription = "Profile")
-                    }
-                    IconButton(onClick = { vm.openDiet() }) {
-                        Icon(Icons.Default.List, contentDescription = "Nutrition")
-                    }
                     IconButton(onClick = { vm.openHistory() }) {
                         Icon(Icons.Default.DateRange, contentDescription = "History")
                     }
@@ -325,7 +318,7 @@ private fun ProgramsScreen(vm: StarReacherViewModel, snackbar: SnackbarHostState
                 val available = updateInfo
                 if (available != null && available.version != settings.updateDismissedVersion) {
                     item(key = "update") {
-                        Card(
+                        StarCard(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clickable { vm.navigate(Screen.Settings) },
@@ -381,7 +374,7 @@ private fun ProgramsScreen(vm: StarReacherViewModel, snackbar: SnackbarHostState
                     }
                 }
                 items(programs, key = { it.id }) { program ->
-                    Card(
+                    StarCard(
                         modifier = Modifier.fillMaxWidth().clickable { vm.openProgram(program.id) },
                     ) {
                         Column(Modifier.padding(14.dp)) {
@@ -508,7 +501,7 @@ private fun DetailScreen(vm: StarReacherViewModel, id: String, snackbar: Snackba
         contentColor = MaterialTheme.colorScheme.onBackground,
         snackbarHost = { SnackbarHost(snackbar) },
         topBar = {
-            TopAppBar(
+            StarTopBar(
                 title = {
                     Text(p?.name ?: "Workout", maxLines = 1, overflow = TextOverflow.Ellipsis)
                 },
@@ -565,7 +558,7 @@ private fun DetailScreen(vm: StarReacherViewModel, id: String, snackbar: Snackba
                 val plan = lastPlan
                 if (plan != null && plan.programId == p.id) {
                     item(key = "plan") {
-                        Card(Modifier.fillMaxWidth()) {
+                        StarCard(Modifier.fillMaxWidth()) {
                             Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
                                 Column(Modifier.weight(1f)) {
                                     Text(
@@ -994,7 +987,7 @@ private fun ExerciseCard(
     onSetCount: (Int) -> Unit,
     onDelete: () -> Unit,
 ) {
-    Card(Modifier.fillMaxWidth()) {
+    StarCard(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
@@ -1115,7 +1108,7 @@ private fun SettingsScreen(vm: StarReacherViewModel, snackbar: SnackbarHostState
         contentColor = MaterialTheme.colorScheme.onBackground,
         snackbarHost = { SnackbarHost(snackbar) },
         topBar = {
-            TopAppBar(
+            StarTopBar(
                 title = { Text("Settings") },
                 navigationIcon = {
                     IconButton(onClick = { vm.navigate(Screen.Programs) }) {
@@ -1670,7 +1663,7 @@ private fun ChatScreen(vm: StarReacherViewModel, snackbar: SnackbarHostState) {
         contentColor = MaterialTheme.colorScheme.onBackground,
         snackbarHost = { SnackbarHost(snackbar) },
         topBar = {
-            TopAppBar(
+            StarTopBar(
                 title = {
                     Column {
                         Text("AI coach")
