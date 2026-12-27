@@ -61,7 +61,11 @@ class SyncEngine(
         const val PHOTOS_DIR = "photos/"
         const val CARDIO_DIR = "cardio/"
         const val CHECKUPS_DIR = "checkups/"
+        const val WEIGHINS_DIR = "weighins/"
+        const val FOODS_DIR = "foods/"
+        const val DIARY_DIR = "diary/"
         const val ACTIVE_SESSION_FILE = "active_session.json"
+        const val ACTIVE_CARDIO_FILE = "active_cardio.json"
         const val BACKUPS_DIR = "backups/"
         private const val SETTINGS_REMOTE_NAME = "settings.json"
         private const val BACKUP_PREFIX = "starreacher-"
@@ -95,6 +99,14 @@ class SyncEngine(
         val unchanged = mutableListOf<String>()
         val errors = mutableListOf<String>()
         val newHashes = state.fileHashes.toMutableMap()
+        val pendingDeletes = state.pendingDeletes.toMutableMap()
+        val pendingDeleteAt = state.pendingDeleteAt.toMutableMap()
+        // Give up on tombstones that have sat unresolved for a long time.
+        val tombstoneCutoff = clock() - 45L * 24 * 60 * 60 * 1000
+        pendingDeleteAt.filter { it.value < tombstoneCutoff }.keys.forEach { key ->
+            pendingDeleteAt.remove(key)
+            pendingDeletes.remove(key)
+        }
         var backupWeek = state.lastBackupWeek
 
         remoteFactory(settings).use { remote ->
@@ -132,7 +144,7 @@ class SyncEngine(
             }
 
             // 3. Everything else: workouts, history, photos and the active session.
-            val allNames = (localFiles.keys + remoteEntries.keys + state.fileHashes.keys)
+            val allNames = (localFiles.keys + remoteEntries.keys + state.fileHashes.keys + pendingDeletes.keys)
                 .filter { it != SETTINGS_REMOTE_NAME && !it.endsWith(".tmp") }
                 .sorted()
 
@@ -144,7 +156,9 @@ class SyncEngine(
                 try {
                     when {
                         localFile == null && remoteEntry == null -> {
-                            // Gone on both sides: stop tracking it.
+                            // Gone on both sides: stop tracking the hash. A deletion tombstone is
+                            // kept on purpose so a listing that missed the folder cannot make the
+                            // file look "new on the remote" next time and resurrect it.
                             newHashes.remove(name)
                         }
 
@@ -156,6 +170,7 @@ class SyncEngine(
                                 remote.write(name, bytes)
                                 uploads += name
                                 newHashes[name] = sha256(bytes)
+                                pendingDeletes.remove(name)
                             }
                         }
 
@@ -165,27 +180,39 @@ class SyncEngine(
                                 errors += "$name: remote read failed"
                             } else {
                                 val remoteHash = sha256(remoteBytes)
-                                if (lastHash != null && remoteHash == lastHash) {
-                                    // Deleted on this device since the last sync: drop the backup copy too.
+                                // The remote copy may go only when it still matches what we had:
+                                // either the hash from the last sync, or the hash captured when the
+                                // file was deleted. Anything else is a remote edit and wins.
+                                val expected = lastHash ?: pendingDeletes[name]
+                                val tombstoned = pendingDeletes.containsKey(name)
+                                val untouchedRemotely = when {
+                                    expected.isNullOrBlank() -> tombstoned
+                                    else -> remoteHash == expected
+                                }
+                                if (untouchedRemotely) {
                                     if (!propagateDeletions) {
                                         skippedDeletions += name
-                                        newHashes[name] = lastHash
+                                        newHashes[name] = remoteHash
                                     } else if (remote.delete(name)) {
                                         deletions += name
                                         newHashes.remove(name)
+                                        pendingDeletes.remove(name)
                                     } else {
                                         errors += "$name: remote delete not supported"
                                     }
                                 } else {
-                                    // New on the remote, or edited there: bring it onto this device.
+                                    // New on the remote, or edited there: the edit wins and is
+                                    // brought onto this device, clearing any pending deletion.
                                     writeLocal(name, remoteBytes)
                                     downloads += name
                                     newHashes[name] = remoteHash
+                                    pendingDeletes.remove(name)
                                 }
                             }
                         }
 
                         localFile != null && remoteEntry != null -> {
+                            pendingDeletes.remove(name)
                             val localBytes = store.readBytesOrNull(localFile)
                             val remoteBytes = remote.read(name)
                             if (localBytes == null || remoteBytes == null) {
@@ -251,6 +278,8 @@ class SyncEngine(
                 lastMessage = result.summary() + if (errors.isNotEmpty()) " — " + errors.first() else "",
                 fileHashes = newHashes,
                 lastBackupWeek = backupWeek,
+                pendingDeletes = pendingDeletes.toSortedMap(),
+                pendingDeleteAt = pendingDeleteAt.filterKeys { it in pendingDeletes },
             )
         )
         result
@@ -272,9 +301,11 @@ class SyncEngine(
                 val name = entry.name
                 if (name == SETTINGS_REMOTE_NAME || name.endsWith(".tmp")) continue
                 if (localFiles.containsKey(name)) continue
-                val lastHash = state.fileHashes[name] ?: continue
+                val expected = state.fileHashes[name] ?: state.pendingDeletes[name]
+                val tombstoned = state.pendingDeletes.containsKey(name)
+                if (expected == null && !tombstoned) continue
                 val bytes = runCatching { remote.read(name) }.getOrNull() ?: continue
-                if (sha256(bytes) == lastHash) out += name
+                if (expected.isNullOrBlank() || sha256(bytes) == expected) out += name
             }
             out.sorted()
         }
@@ -395,8 +426,16 @@ class SyncEngine(
         for (f in cardio) out += CARDIO_DIR + f.name to f
         val checkups = store.checkupsDir.listFiles { f -> f.isFile && f.name.endsWith(".json") } ?: emptyArray()
         for (f in checkups) out += CHECKUPS_DIR + f.name to f
+        val weighIns = store.weighInsDir.listFiles { f -> f.isFile && f.name.endsWith(".json") } ?: emptyArray()
+        for (f in weighIns) out += WEIGHINS_DIR + f.name to f
+        val foods = store.foodsDir.listFiles { f -> f.isFile && f.name.endsWith(".json") } ?: emptyArray()
+        for (f in foods) out += FOODS_DIR + f.name to f
+        val diary = store.diaryDir.listFiles { f -> f.isFile && f.name.endsWith(".json") } ?: emptyArray()
+        for (f in diary) out += DIARY_DIR + f.name to f
         val active = File(store.rootDir, ACTIVE_SESSION_FILE)
         if (active.isFile) out += ACTIVE_SESSION_FILE to active
+        val activeCardio = File(store.rootDir, ACTIVE_CARDIO_FILE)
+        if (activeCardio.isFile) out += ACTIVE_CARDIO_FILE to activeCardio
         return out
     }
 
@@ -412,6 +451,12 @@ class SyncEngine(
                 File(store.cardioDir, remoteName.removePrefix(CARDIO_DIR))
             remoteName.startsWith(CHECKUPS_DIR) ->
                 File(store.checkupsDir, remoteName.removePrefix(CHECKUPS_DIR))
+            remoteName.startsWith(WEIGHINS_DIR) ->
+                File(store.weighInsDir, remoteName.removePrefix(WEIGHINS_DIR))
+            remoteName.startsWith(FOODS_DIR) ->
+                File(store.foodsDir, remoteName.removePrefix(FOODS_DIR))
+            remoteName.startsWith(DIARY_DIR) ->
+                File(store.diaryDir, remoteName.removePrefix(DIARY_DIR))
             else -> File(store.rootDir, remoteName)
         }
         store.writeBytesAtomic(target, bytes)

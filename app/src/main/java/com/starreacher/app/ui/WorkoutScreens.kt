@@ -104,6 +104,7 @@ fun WorkoutScreen(vm: StarReacherViewModel, snackbar: SnackbarHostState) {
     val lastFinished by vm.lastFinished.collectAsState()
     val weightInput by vm.weightInput.collectAsState()
     val repsInput by vm.repsInput.collectAsState()
+    val rpeInput by vm.rpeInput.collectAsState()
     var menuOpen by remember { mutableStateOf(false) }
     var confirmFinish by remember { mutableStateOf(false) }
     var confirmDiscard by remember { mutableStateOf(false) }
@@ -197,7 +198,7 @@ fun WorkoutScreen(vm: StarReacherViewModel, snackbar: SnackbarHostState) {
         when {
             s != null && (s.phase == SessionPhase.RESTING || s.phase == SessionPhase.TRANSITION) ->
                 RestBody(vm, s, clock, body)
-            s != null -> WorkingBody(vm, s, weightInput, repsInput, body)
+            s != null -> WorkingBody(vm, s, weightInput, repsInput, rpeInput, body)
             summary != null -> SummaryBody(vm, summary, body)
             else -> Box(body, contentAlignment = Alignment.Center) {
                 Text("No workout in progress", color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -249,6 +250,7 @@ private fun WorkingBody(
     session: WorkoutSession,
     weightInput: String,
     repsInput: String,
+    rpeInput: String,
     modifier: Modifier,
 ) {
     val exercise = session.currentExercise
@@ -358,6 +360,13 @@ private fun WorkingBody(
                             label = { Text("Reps") },
                             singleLine = true,
                             modifier = Modifier.weight(1f),
+                        )
+                        OutlinedTextField(
+                            value = rpeInput,
+                            onValueChange = { vm.setRpeInput(it) },
+                            label = { Text("RPE") },
+                            singleLine = true,
+                            modifier = Modifier.weight(0.8f),
                         )
                     }
 

@@ -9,6 +9,8 @@ import com.starreacher.app.ai.WorkoutAgent
 import com.starreacher.app.importer.MarkdownImporter
 import com.starreacher.app.sync.SyncEngine
 import com.starreacher.app.sync.SyncResult
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -52,8 +54,20 @@ class AppRepository(val store: WorkoutStore) : AgentHost {
     private val _checkups = MutableStateFlow<List<Checkup>>(emptyList())
     val checkups: StateFlow<List<Checkup>> = _checkups.asStateFlow()
 
+    private val _weighIns = MutableStateFlow<List<WeighIn>>(emptyList())
+    val weighIns: StateFlow<List<WeighIn>> = _weighIns.asStateFlow()
+
+    private val _foods = MutableStateFlow<List<Food>>(emptyList())
+    val foods: StateFlow<List<Food>> = _foods.asStateFlow()
+
+    private val _diary = MutableStateFlow<List<DiaryEntry>>(emptyList())
+    val diary: StateFlow<List<DiaryEntry>> = _diary.asStateFlow()
+
     private var selectedProgramId: String? = null
     private var lastFinishedSnapshot: WorkoutSession? = null
+
+    /** One sync at a time: overlapping runs would read and rewrite sync_state.json blindly. */
+    private val syncMutex = Mutex()
 
     suspend fun bootstrap() {
         refreshPrograms()
@@ -63,6 +77,9 @@ class AppRepository(val store: WorkoutStore) : AgentHost {
         refreshPhotos()
         refreshCardio()
         refreshCheckups()
+        refreshWeighIns()
+        refreshFoods()
+        refreshDiary()
         _activeCardio.value = store.activeCardio()
         val saved = store.activeSession()
         if (saved != null && !saved.isFinished) {
@@ -85,6 +102,7 @@ class AppRepository(val store: WorkoutStore) : AgentHost {
 
     suspend fun deletePhoto(id: String) {
         store.deletePhoto(id)
+        tombstone("${SyncEngine.PHOTOS_DIR}$id.jpg", "${SyncEngine.PHOTOS_DIR}$id.json")
         refreshPhotos()
     }
 
@@ -110,6 +128,7 @@ class AppRepository(val store: WorkoutStore) : AgentHost {
 
     suspend fun deleteCardio(id: String) {
         store.deleteCardio(id)
+        tombstone("${SyncEngine.CARDIO_DIR}$id.json")
         refreshCardio()
     }
 
@@ -125,7 +144,53 @@ class AppRepository(val store: WorkoutStore) : AgentHost {
 
     suspend fun deleteCheckup(id: String) {
         store.deleteCheckup(id)
+        tombstone("${SyncEngine.CHECKUPS_DIR}$id.json")
         refreshCheckups()
+    }
+
+    suspend fun refreshWeighIns() {
+        _weighIns.value = store.weighIns()
+    }
+
+    suspend fun saveWeighIn(entry: WeighIn) {
+        store.saveWeighIn(entry)
+        refreshWeighIns()
+    }
+
+    suspend fun deleteWeighIn(id: String) {
+        store.deleteWeighIn(id)
+        tombstone("${SyncEngine.WEIGHINS_DIR}$id.json")
+        refreshWeighIns()
+    }
+
+    suspend fun refreshFoods() {
+        _foods.value = store.foods()
+    }
+
+    suspend fun saveFood(food: Food) {
+        store.saveFood(food)
+        refreshFoods()
+    }
+
+    suspend fun deleteFood(id: String) {
+        store.deleteFood(id)
+        tombstone("${SyncEngine.FOODS_DIR}$id.json")
+        refreshFoods()
+    }
+
+    suspend fun refreshDiary() {
+        _diary.value = store.diary()
+    }
+
+    suspend fun saveDiaryEntry(entry: DiaryEntry) {
+        store.saveDiaryEntry(entry)
+        refreshDiary()
+    }
+
+    suspend fun deleteDiaryEntry(id: String) {
+        store.deleteDiaryEntry(id)
+        tombstone("${SyncEngine.DIARY_DIR}$id.json")
+        refreshDiary()
     }
 
     suspend fun saveProfile(profile: CoachProfile) {
@@ -209,7 +274,13 @@ class AppRepository(val store: WorkoutStore) : AgentHost {
 
     suspend fun deleteHistory(id: String) {
         store.deleteHistoryEntry(id)
+        tombstone("${SyncEngine.HISTORY_DIR}$id.json")
         refreshHistory()
+    }
+
+    /** Queues remote names for deletion so the next sync removes the server copies. */
+    private suspend fun tombstone(vararg names: String) {
+        store.recordPendingDeletes(names.toList())
     }
 
     suspend fun refreshPrograms() {
@@ -240,6 +311,7 @@ class AppRepository(val store: WorkoutStore) : AgentHost {
 
     suspend fun deleteProgram(id: String) {
         store.deleteProgram(id)
+        tombstone("${SyncEngine.WORKOUTS_DIR}$id.json")
         if (selectedProgramId == id) selectedProgramId = null
         refreshPrograms()
     }
@@ -249,7 +321,7 @@ class AppRepository(val store: WorkoutStore) : AgentHost {
         _settings.value = settings
     }
 
-    suspend fun sync(propagateDeletions: Boolean = true): SyncResult {
+    suspend fun sync(propagateDeletions: Boolean = true): SyncResult = syncMutex.withLock {
         val result = SyncEngine(store).sync(_settings.value, propagateDeletions)
         _lastSync.value = result
         _syncState.value = store.syncState()
@@ -258,13 +330,17 @@ class AppRepository(val store: WorkoutStore) : AgentHost {
         refreshPhotos()
         refreshCardio()
         refreshCheckups()
+        refreshWeighIns()
+        refreshFoods()
+        refreshDiary()
         _settings.value = store.settings()
-        return result
+        result
     }
 
     /** Files deleted on this device that are still sitting on the backup server. */
-    suspend fun pendingRemoteDeletions(): List<String> =
+    suspend fun pendingRemoteDeletions(): List<String> = syncMutex.withLock {
         SyncEngine(store).pendingDeletions(_settings.value)
+    }
 
     // ---- agent -------------------------------------------------------------------------
 

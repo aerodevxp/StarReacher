@@ -46,31 +46,42 @@ Source root: `app/src/main/java/com/starreacher/app/`
 - `data/WorkoutStore.kt` — filesystem persistence (see below). Use this for all file I/O.
 - `data/*` — serializable models (`Models.kt`, `SessionModels.kt`, `History.kt`, `Profile.kt`,
   `AppSettings.kt`), plus pure helpers (`RestTimes.kt`, `ProgressDigest.kt`, `HistoryCalc`,
-  `PhotoProcessing.kt`, `Cardio.kt`, `Health.kt`, `TrackMath.kt`, `ProgramEdit.kt`).
+  `PhotoProcessing.kt`, `Cardio.kt`, `Health.kt`, `TrackMath.kt`, `ProgramEdit.kt`, `WeighIn.kt`,
+  `Diet.kt`).
 - `ai/` — OpenAI-compatible client and agents: `AiClient`/`OpenAiClient`, `AiModels`,
   `WorkoutAgent` (tool-calling; the model can edit/create programs and import markdown through
   `AgentHost`), `CoachAdvisor` (post-session notes), `ProgramPlanner` (new program iterations from
   history + profile + photos), `ModelCatalog` (`GET /models` for the Settings model picker).
 - `importer/MarkdownImporter.kt` — converts pasted markdown notes into programs.
+- `nutrition/OpenFoodFacts.kt` — barcode lookup (`/api/v2/product/<code>.json`) and name search
+  (`/cgi/search.pl`) against OpenFoodFacts; free, no API key. Per-100 g values are scaled to the
+  product's serving size when it names one. Parsing is pure (`parseProduct`/`parseSearch`) and
+  covered by `OpenFoodFactsTest`; `lookup`/`search` do the OkHttp calls.
 - `sync/` — `RemoteStorage` interface (`FtpRemoteStorage`, `SmbRemoteStorage`) and `SyncEngine`.
-- `location/` — `LocationTracker` streams platform location fixes for GPS cardio distance.
-- `notify/` — rest-timer and check-up notifications. `CheckupScheduler` arms an inexact
-  `AlarmManager` alarm for the next check-up; `CheckupAlarmReceiver` posts it and re-arms after
-  reboot/app update.
+- `location/` — `LocationTracker` streams platform location fixes for GPS cardio distance;
+  `RunService` holds a silent foreground notification so a GPS run survives the screen going off.
+- `notify/` — rest-timer, check-up, weigh-in and gym-day notifications. `CheckupScheduler` and
+  `HabitScheduler` arm inexact `AlarmManager` alarms; `CheckupAlarmReceiver` and `HabitReceiver`
+  post them and re-arm after reboot/app update.
+- `widget/` — `StarWidgetProvider` draws the home-screen widget with `RemoteViews` (calories,
+  latest weigh-in, next gym reminder).
 
 ## Persistence and sync
 
 Everything lives under `filesDir/starreacher/` so each file can sync independently:
 
 - `workouts/<id>.json`, `history/<id>.json`, `photos/<id>.jpg` + `photos/<id>.json`,
-  `cardio/<id>.json`, `checkups/<id>.json`
+  `cardio/<id>.json`, `checkups/<id>.json`, `weighins/<id>.json`, `foods/<id>.json`,
+  `diary/<id>.json`
 - `settings.json`, `sync_state.json`, `active_session.json`, `active_cardio.json`
 
 Rules to preserve when editing data code:
 
 - The **device is the primary store**; the remote is a backup. A deletion on the device is
   propagated to the remote when the remote copy still matches the hash recorded in
-  `sync_state.json`; if the remote copy was edited since, it wins and is downloaded instead.
+  `sync_state.json` (or the hash captured in the `pendingDeletes` tombstone); if the remote copy
+  was edited since, it wins and is downloaded instead. Tombstones expire after 45 days and are
+  written by `WorkoutStore.recordPendingDeletes` on every repo delete.
 - `SyncEngine` writes one zip per ISO week to `backups/starreacher-<year>-W<week>.zip` before any
   upload or remote delete, and prunes everything but the newest 3. `RemoteStorage.delete` returns
   false when a backend cannot delete, which surfaces as a sync error rather than silent data loss.

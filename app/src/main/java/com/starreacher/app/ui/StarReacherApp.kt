@@ -30,7 +30,11 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Face
 import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.List
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Send
@@ -149,6 +153,8 @@ fun StarReacherApp(vm: StarReacherViewModel) {
             Screen.Workout -> WorkoutScreen(vm, snackbar)
             Screen.History -> HistoryScreen(vm, snackbar)
             Screen.Photos -> PhotosScreen(vm, snackbar)
+            Screen.Profile -> ProfileScreen(vm, snackbar)
+            Screen.Diet -> DietScreen(vm, snackbar)
             Screen.Cardio -> CardioScreen(vm, snackbar)
             Screen.Checkups -> CheckupsScreen(vm, snackbar)
             Screen.Settings -> SettingsScreen(vm, snackbar)
@@ -247,6 +253,8 @@ private fun ProgramsScreen(vm: StarReacherViewModel, snackbar: SnackbarHostState
     val activeCardio by vm.activeCardio.collectAsState()
     val checkups by vm.checkups.collectAsState()
     val updateInfo by vm.updateInfo.collectAsState()
+    val settings by vm.settings.collectAsState()
+    val syncState by vm.syncState.collectAsState()
     var showNew by remember { mutableStateOf(false) }
 
     Scaffold(
@@ -257,8 +265,11 @@ private fun ProgramsScreen(vm: StarReacherViewModel, snackbar: SnackbarHostState
             TopAppBar(
                 title = { Text("Star Reacher") },
                 actions = {
-                    IconButton(onClick = { vm.openPhotos() }) {
-                        Icon(Icons.Default.Face, contentDescription = "Progress photos")
+                    IconButton(onClick = { vm.openProfile() }) {
+                        Icon(Icons.Default.Person, contentDescription = "Profile")
+                    }
+                    IconButton(onClick = { vm.openDiet() }) {
+                        Icon(Icons.Default.List, contentDescription = "Nutrition")
                     }
                     IconButton(onClick = { vm.openHistory() }) {
                         Icon(Icons.Default.DateRange, contentDescription = "History")
@@ -312,28 +323,46 @@ private fun ProgramsScreen(vm: StarReacherViewModel, snackbar: SnackbarHostState
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 val available = updateInfo
-                if (available != null) {
+                if (available != null && available.version != settings.updateDismissedVersion) {
                     item(key = "update") {
                         Card(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clickable { vm.navigate(Screen.Settings) },
                         ) {
-                            Column(Modifier.padding(14.dp)) {
-                                Text(
-                                    "Update available: ${available.version}",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = MaterialTheme.colorScheme.primary,
-                                )
-                                Spacer(Modifier.height(2.dp))
-                                Text(
-                                    "Tap to install from Settings → Updates",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
+                            Row(
+                                modifier = Modifier.padding(14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        "Update available: ${available.version}",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.primary,
+                                    )
+                                    Spacer(Modifier.height(2.dp))
+                                    Text(
+                                        "Tap to install from Settings → Updates",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                IconButton(onClick = { vm.dismissUpdate(available.version) }) {
+                                    Icon(Icons.Default.Close, contentDescription = "Dismiss update")
+                                }
                             }
                         }
+                    }
+                }
+                val pending = syncState.pendingDeletes.size
+                if (pending > 0) {
+                    item(key = "pending-deletes") {
+                        Text(
+                            "$pending deletion${if (pending == 1) "" else "s"} waiting to reach the server — tap Sync to send them.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                     }
                 }
                 item(key = "shortcuts") {
@@ -469,6 +498,8 @@ private fun DetailScreen(vm: StarReacherViewModel, id: String, snackbar: Snackba
     var addExerciseFor by remember { mutableStateOf<String?>(null) }
     var editSet by remember { mutableStateOf<Pair<String, SetEntry>?>(null) }
     var editExercise by remember { mutableStateOf<Exercise?>(null) }
+    var renameDay by remember { mutableStateOf<WorkoutDay?>(null) }
+    var deleteDay by remember { mutableStateOf<WorkoutDay?>(null) }
 
     val p = program
     var selectedDayId by remember(p?.id) { mutableStateOf<String?>(null) }
@@ -581,10 +612,17 @@ private fun DetailScreen(vm: StarReacherViewModel, id: String, snackbar: Snackba
                 val activeDay = days.firstOrNull { it.id == activeDayId }
                 if (activeDay != null) {
                     item(key = "day-${activeDay.id}") {
+                        val activeIndex = days.indexOf(activeDay)
                         DayHeader(
                             day = activeDay,
+                            index = activeIndex,
+                            dayCount = days.size,
                             onStart = { vm.startWorkout(p.id, activeDay.id) },
                             onAddExercise = { addExerciseFor = activeDay.id },
+                            onRename = { renameDay = activeDay },
+                            onDelete = { deleteDay = activeDay },
+                            onMoveUp = { vm.moveDay(activeIndex, activeIndex - 1) },
+                            onMoveDown = { vm.moveDay(activeIndex, activeIndex + 1) },
                         )
                     }
                     items(activeDay.exercises, key = { it.id }) { exercise ->
@@ -629,6 +667,59 @@ private fun DetailScreen(vm: StarReacherViewModel, id: String, snackbar: Snackba
                 }) { Text("Save") }
             },
             dismissButton = { TextButton(onClick = { renameOpen = false }) { Text("Cancel") } },
+        )
+    }
+
+    val dayBeingRenamed = renameDay
+    if (dayBeingRenamed != null) {
+        var dayTitle by remember(dayBeingRenamed.id) { mutableStateOf(dayBeingRenamed.title) }
+        AlertDialog(
+            onDismissRequest = { renameDay = null },
+            title = { Text("Rename day") },
+            text = {
+                OutlinedTextField(
+                    value = dayTitle,
+                    onValueChange = { dayTitle = it },
+                    label = { Text("Day name") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    vm.renameDay(dayBeingRenamed.id, dayTitle)
+                    renameDay = null
+                }) { Text("Save") }
+            },
+            dismissButton = { TextButton(onClick = { renameDay = null }) { Text("Cancel") } },
+        )
+    }
+
+    val dayBeingDeleted = deleteDay
+    if (dayBeingDeleted != null) {
+        val name = dayBeingDeleted.title.ifBlank { "Day" }
+        val exercises = dayBeingDeleted.exercises.size
+        AlertDialog(
+            onDismissRequest = { deleteDay = null },
+            title = { Text("Delete day?") },
+            text = {
+                Text(
+                    if (exercises == 0) {
+                        "This removes the day $name."
+                    } else {
+                        "This removes the day $name and its " +
+                            "$exercises exercise${if (exercises == 1) "" else "s"}."
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    vm.deleteDay(dayBeingDeleted.id)
+                    deleteDay = null
+                }) { Text("Delete") }
+            },
+            dismissButton = { TextButton(onClick = { deleteDay = null }) { Text("Cancel") } },
         )
     }
 
@@ -847,23 +938,50 @@ private fun SetCountRow(label: String, count: Int, onChange: (Int) -> Unit) {
 }
 
 @Composable
-private fun DayHeader(day: WorkoutDay, onStart: () -> Unit, onAddExercise: () -> Unit) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
-    ) {
-        Text(
-            day.title,
-            style = MaterialTheme.typography.titleMedium,
-            fontWeight = FontWeight.Bold,
-            color = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.weight(1f),
-        )
-        if (day.exercises.any { it.sets.isNotEmpty() }) {
-            TextButton(onClick = onStart) { Text("Start") }
+private fun DayHeader(
+    day: WorkoutDay,
+    index: Int,
+    dayCount: Int,
+    onStart: () -> Unit,
+    onAddExercise: () -> Unit,
+    onRename: () -> Unit,
+    onDelete: () -> Unit,
+    onMoveUp: () -> Unit,
+    onMoveDown: () -> Unit,
+) {
+    Column(Modifier.fillMaxWidth()) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                day.title.ifBlank { "Day" },
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.primary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            IconButton(onClick = onMoveUp, enabled = index > 0) {
+                Icon(Icons.Default.KeyboardArrowUp, contentDescription = "Move day up")
+            }
+            IconButton(onClick = onMoveDown, enabled = index < dayCount - 1) {
+                Icon(Icons.Default.KeyboardArrowDown, contentDescription = "Move day down")
+            }
+            IconButton(onClick = onRename) {
+                Icon(Icons.Default.Edit, contentDescription = "Rename day")
+            }
+            IconButton(onClick = onDelete, enabled = dayCount > 1) {
+                Icon(Icons.Default.Delete, contentDescription = "Delete day")
+            }
         }
-        TextButton(onClick = onAddExercise) { Text("Add exercise") }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (day.exercises.any { it.sets.isNotEmpty() }) {
+                TextButton(onClick = onStart) { Text("Start") }
+            }
+            TextButton(onClick = onAddExercise) { Text("Add exercise") }
+        }
     }
 }
 
@@ -978,6 +1096,9 @@ private fun SettingsScreen(vm: StarReacherViewModel, snackbar: SnackbarHostState
 
     var draft by remember(settings) { mutableStateOf(settings) }
     var modelPickerOpen by remember { mutableStateOf(false) }
+    val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) vm.importData(uri)
+    }
 
     // Fetch the endpoint's model list once when Settings opens, and fill in a blank model field.
     LaunchedEffect(Unit) {
@@ -1163,6 +1284,17 @@ private fun SettingsScreen(vm: StarReacherViewModel, snackbar: SnackbarHostState
                     vm.syncNow()
                 }) { Text("Save & sync now") }
             }
+            Spacer(Modifier.height(6.dp))
+            OutlinedButton(onClick = { vm.exportData() }, modifier = Modifier.fillMaxWidth()) {
+                Text("Export data (zip)")
+            }
+            Spacer(Modifier.height(6.dp))
+            OutlinedButton(
+                onClick = { importLauncher.launch(arrayOf("application/zip", "*/*")) },
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text("Import data from zip")
+            }
 
             Spacer(Modifier.height(10.dp))
             val syncLine = buildString {
@@ -1257,60 +1389,17 @@ private fun SettingsScreen(vm: StarReacherViewModel, snackbar: SnackbarHostState
             Text("Profile and goals", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
             Spacer(Modifier.height(4.dp))
             Text(
-                "Used by the AI coach when it designs a new program iteration or writes session notes.",
+                draft.profile.summary(),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Spacer(Modifier.height(8.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(
-                    value = draft.profile.bodyWeight,
-                    onValueChange = { draft = draft.copy(profile = draft.profile.copy(bodyWeight = it)) },
-                    label = { Text("Body weight") },
-                    singleLine = true,
-                    modifier = Modifier.weight(1f),
-                )
-                OutlinedTextField(
-                    value = draft.profile.height,
-                    onValueChange = { draft = draft.copy(profile = draft.profile.copy(height = it)) },
-                    label = { Text("Height") },
-                    singleLine = true,
-                    modifier = Modifier.weight(1f),
-                )
+            OutlinedButton(onClick = { vm.openProfile() }, modifier = Modifier.fillMaxWidth()) {
+                Text("Open profile, weigh-ins and progress photos")
             }
-            Spacer(Modifier.height(8.dp))
-            OutlinedTextField(
-                value = draft.profile.goalWeight,
-                onValueChange = { draft = draft.copy(profile = draft.profile.copy(goalWeight = it)) },
-                label = { Text("Goal weight") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            Spacer(Modifier.height(8.dp))
-            OutlinedTextField(
-                value = draft.profile.goal,
-                onValueChange = { draft = draft.copy(profile = draft.profile.copy(goal = it)) },
-                label = { Text("Training goal (e.g. recomp, cut, strength)") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            Spacer(Modifier.height(8.dp))
-            OutlinedTextField(
-                value = draft.profile.lookGoal,
-                onValueChange = { draft = draft.copy(profile = draft.profile.copy(lookGoal = it)) },
-                label = { Text("Physique focus (e.g. broader shoulders, bigger chest)") },
-                modifier = Modifier.fillMaxWidth(),
-            )
-            Spacer(Modifier.height(8.dp))
-            OutlinedTextField(
-                value = draft.profile.notes,
-                onValueChange = { draft = draft.copy(profile = draft.profile.copy(notes = it)) },
-                label = { Text("Other context (injuries, schedule, preferences)") },
-                modifier = Modifier.fillMaxWidth(),
-            )
             Spacer(Modifier.height(6.dp))
             Text(
-                "Progress photos live behind the photo icon on the main screen. Weight and height feed the cardio calorie estimate; the newest check-up overrides them.",
+                "Used by the AI coach, the program planner and the cardio calorie estimate. The newest weigh-in wins, then a check-up, then the profile.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -1319,25 +1408,7 @@ private fun SettingsScreen(vm: StarReacherViewModel, snackbar: SnackbarHostState
             HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.3f))
             Spacer(Modifier.height(16.dp))
 
-            Text("Check-ups", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-            Spacer(Modifier.height(4.dp))
-            SwitchRow("Check-up reminder", draft.checkupReminderEnabled) {
-                draft = draft.copy(checkupReminderEnabled = it)
-            }
-            OutlinedTextField(
-                value = draft.checkupReminderEveryDays.toString(),
-                onValueChange = { draft = draft.copy(checkupReminderEveryDays = it.toIntOrNull() ?: draft.checkupReminderEveryDays) },
-                label = { Text("Remind every N days") },
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                modifier = Modifier.fillMaxWidth(),
-            )
-            Spacer(Modifier.height(4.dp))
-            Text(
-                "A reminder notification is posted when your last check-up is older than this. Check-ups live behind the Check-ups shortcut on the main screen.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            ReminderSettingsSection(draft) { draft = it }
 
             Spacer(Modifier.height(20.dp))
             HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.3f))
@@ -1463,6 +1534,113 @@ private fun ModelPickerDialog(
         },
         confirmButton = { TextButton(onClick = onDismiss) { Text("Close") } },
     )
+}
+
+@Composable
+fun ReminderSettingsSection(settings: AppSettings, onChange: (AppSettings) -> Unit) {
+    Column {
+        Text("Reminders", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+        Spacer(Modifier.height(4.dp))
+        SwitchRow("Check-up reminder", settings.checkupReminderEnabled) {
+            onChange(settings.copy(checkupReminderEnabled = it))
+        }
+        OutlinedTextField(
+            value = settings.checkupReminderEveryDays.toString(),
+            onValueChange = { onChange(settings.copy(checkupReminderEveryDays = it.toIntOrNull() ?: settings.checkupReminderEveryDays)) },
+            label = { Text("Check-up reminder every N days") },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Spacer(Modifier.height(8.dp))
+        SwitchRow("Weigh-in reminder", settings.weighInReminderEnabled) {
+            onChange(settings.copy(weighInReminderEnabled = it))
+        }
+        OutlinedTextField(
+            value = settings.weighInReminderEveryDays.toString(),
+            onValueChange = { onChange(settings.copy(weighInReminderEveryDays = it.toIntOrNull() ?: settings.weighInReminderEveryDays)) },
+            label = { Text("Weigh-in reminder every N days") },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Spacer(Modifier.height(8.dp))
+        SwitchRow("Gym day reminder", settings.gymReminderEnabled) {
+            onChange(settings.copy(gymReminderEnabled = it))
+        }
+        Row(
+            modifier = Modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            val dayLabels = listOf("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
+            (1..7).forEachIndexed { index, day ->
+                FilterChip(
+                    selected = settings.gymReminderDays.contains(day),
+                    onClick = {
+                        val days = if (settings.gymReminderDays.contains(day)) {
+                            settings.gymReminderDays - day
+                        } else {
+                            (settings.gymReminderDays + day).sorted()
+                        }
+                        onChange(settings.copy(gymReminderDays = days))
+                    },
+                    label = { Text(dayLabels[index]) },
+                )
+            }
+        }
+        Spacer(Modifier.height(6.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedTextField(
+                value = settings.gymReminderHour.toString(),
+                onValueChange = { onChange(settings.copy(gymReminderHour = (it.toIntOrNull() ?: settings.gymReminderHour).coerceIn(0, 23))) },
+                label = { Text("Hour") },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                modifier = Modifier.weight(1f),
+            )
+            OutlinedTextField(
+                value = settings.gymReminderMinute.toString(),
+                onValueChange = { onChange(settings.copy(gymReminderMinute = (it.toIntOrNull() ?: settings.gymReminderMinute).coerceIn(0, 59))) },
+                label = { Text("Minute") },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                modifier = Modifier.weight(1f),
+            )
+        }
+        Spacer(Modifier.height(4.dp))
+        Text(
+            "A notification fires on each selected gym day; with no days picked it reminds you every day. Check-up and weigh-in reminders repeat until you log one.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Spacer(Modifier.height(10.dp))
+        Text("Nutrition targets", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+        Spacer(Modifier.height(4.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedTextField(
+                value = settings.calorieTarget.toString(),
+                onValueChange = { onChange(settings.copy(calorieTarget = it.toIntOrNull() ?: settings.calorieTarget)) },
+                label = { Text("Calories") },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                modifier = Modifier.weight(1f),
+            )
+            OutlinedTextField(
+                value = settings.proteinTargetGrams.toString(),
+                onValueChange = { onChange(settings.copy(proteinTargetGrams = it.toIntOrNull() ?: settings.proteinTargetGrams)) },
+                label = { Text("Protein g") },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                modifier = Modifier.weight(1f),
+            )
+        }
+        Spacer(Modifier.height(4.dp))
+        Text(
+            "Daily targets shown on the Nutrition screen. 0 hides the progress bar.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
 }
 
 @Composable

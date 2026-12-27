@@ -1,6 +1,10 @@
 package com.starreacher.app.data
 
 import kotlinx.serialization.Serializable
+import java.time.Instant
+import java.time.ZoneId
+import java.time.temporal.WeekFields
+import java.util.Locale
 import kotlin.math.roundToInt
 
 /** A finished run (or walk/ride). Distance is in kilometres, calories are estimated. */
@@ -32,7 +36,21 @@ data class ActiveCardio(
     val lastLat: Double = 0.0,
     val lastLon: Double = 0.0,
     val lastFixAt: Long = 0L,
-)
+    /** Wall-clock time the run was paused at, or 0 when running. */
+    val pausedAt: Long = 0L,
+    /** Total time already spent paused, so resuming does not count it. */
+    val pausedMs: Long = 0L,
+    /** True when the pause came from auto-pause, so a GPS fix can resume it. */
+    val autoPaused: Boolean = false,
+) {
+    val isPaused: Boolean get() = pausedAt > 0L
+
+    /** Elapsed running time at [now], excluding paused stretches. */
+    fun elapsedMs(now: Long): Long {
+        val end = if (isPaused) pausedAt else now
+        return (end - startedAt - pausedMs).coerceAtLeast(0L)
+    }
+}
 
 /**
  * Distance-based calorie estimates: MET (from the Compendium of Physical Activities pace bands)
@@ -130,5 +148,26 @@ object CardioCalc {
     fun formatKm(km: Double): String = when {
         km <= 0.0 -> "no distance"
         else -> String.format(java.util.Locale.US, "%.2f km", km)
+    }
+
+    /** Distance (km) and estimated kcal logged in the ISO week containing [now]. */
+    fun weekTotals(entries: List<CardioEntry>, now: Long): Pair<Double, Double> {
+        val zone = ZoneId.systemDefault()
+        val key = weekKey(now, zone)
+        var km = 0.0
+        var kcal = 0.0
+        for (entry in entries) {
+            if (weekKey(entry.startedAt, zone) != key) continue
+            km += entry.distanceKm
+            kcal += entry.calories
+        }
+        return km to kcal
+    }
+
+    private fun weekKey(millis: Long, zone: ZoneId): String {
+        val date = Instant.ofEpochMilli(millis).atZone(zone).toLocalDate()
+        val year = date.get(WeekFields.ISO.weekBasedYear())
+        val week = date.get(WeekFields.ISO.weekOfWeekBasedYear())
+        return String.format(Locale.US, "%d-W%02d", year, week)
     }
 }

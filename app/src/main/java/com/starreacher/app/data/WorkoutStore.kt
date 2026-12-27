@@ -17,6 +17,9 @@ class WorkoutStore(val rootDir: File) {
     val photosDir: File = File(rootDir, "photos")
     val cardioDir: File = File(rootDir, "cardio")
     val checkupsDir: File = File(rootDir, "checkups")
+    val weighInsDir: File = File(rootDir, "weighins")
+    val foodsDir: File = File(rootDir, "foods")
+    val diaryDir: File = File(rootDir, "diary")
     val settingsFile: File = File(rootDir, "settings.json")
     private val activeCardioFile: File = File(rootDir, "active_cardio.json")
     private val syncStateFile: File = File(rootDir, "sync_state.json")
@@ -31,6 +34,9 @@ class WorkoutStore(val rootDir: File) {
         photosDir.mkdirs()
         cardioDir.mkdirs()
         checkupsDir.mkdirs()
+        weighInsDir.mkdirs()
+        foodsDir.mkdirs()
+        diaryDir.mkdirs()
     }
 
     suspend fun programs(): List<WorkoutProgram> = withContext(Dispatchers.IO) {
@@ -82,14 +88,59 @@ class WorkoutStore(val rootDir: File) {
     }
 
     suspend fun syncState(): SyncState = withContext(Dispatchers.IO) {
-        mutex.withLock {
-            if (!syncStateFile.exists()) SyncState()
-            else runCatching { AppJson.decodeFromString(SyncState.serializer(), syncStateFile.readText()) }.getOrDefault(SyncState())
-        }
+        mutex.withLock { readSyncState() }
     }
+
+    private fun readSyncState(): SyncState =
+        if (!syncStateFile.exists()) SyncState()
+        else runCatching { AppJson.decodeFromString(SyncState.serializer(), syncStateFile.readText()) }.getOrDefault(SyncState())
 
     suspend fun saveSyncState(state: SyncState) = withContext(Dispatchers.IO) {
         mutex.withLock { writeAtomically(syncStateFile, AppJson.encodeToString(SyncState.serializer(), state)) }
+    }
+
+    /**
+     * Remembers files deleted on this device so the next sync removes the remote copies even when
+     * the last-synced hash is gone (a wiped sync state, or a listing that missed the folder). The
+     * hash the file had when it was deleted is captured here, so an edit made on the server still
+     * wins over the deletion instead of being erased.
+     */
+    suspend fun recordPendingDeletes(names: Collection<String>) = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            val clean = names.filter { it.isNotBlank() && !it.endsWith(".tmp") }
+            if (clean.isEmpty()) return@withLock
+            val now = System.currentTimeMillis()
+            val state = readSyncState()
+            val merged = state.pendingDeletes.toMutableMap()
+            val stamps = state.pendingDeleteAt.toMutableMap()
+            var changed = false
+            for (name in clean) {
+                // Keep a hash we already recorded for this name rather than overwriting it blank.
+                val hash = state.fileHashes[name] ?: state.pendingDeletes[name] ?: ""
+                if (merged.put(name, hash) != hash) changed = true
+                if (stamps.put(name, now) != now) changed = true
+            }
+            if (!changed) return@withLock
+            // Tombstones expire so an unreachable server cannot accumulate them forever.
+            val cutoff = now - TOMBSTONE_TTL_MS
+            val expired = stamps.filter { it.value < cutoff }.keys
+            expired.forEach { merged.remove(it); stamps.remove(it) }
+            val kept = merged.entries.toList().takeLast(200).map { it.key }.toSet()
+            val capped = merged.filterKeys { it in kept }
+            val cappedStamps = stamps.filterKeys { it in kept }
+            writeAtomically(
+                syncStateFile,
+                AppJson.encodeToString(
+                    SyncState.serializer(),
+                    state.copy(pendingDeletes = capped, pendingDeleteAt = cappedStamps),
+                ),
+            )
+        }
+    }
+
+    private companion object {
+        /** How long a deletion tombstone is kept before it is given up on. */
+        const val TOMBSTONE_TTL_MS = 45L * 24 * 60 * 60 * 1000
     }
 
     // ---- workout session + history -----------------------------------------------------
@@ -249,6 +300,78 @@ class WorkoutStore(val rootDir: File) {
     suspend fun deleteCheckup(id: String) = withContext(Dispatchers.IO) {
         mutex.withLock {
             File(checkupsDir, "$id.json").delete()
+            Unit
+        }
+    }
+
+    /** Weigh-ins, oldest first. */
+    suspend fun weighIns(): List<WeighIn> = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            (weighInsDir.listFiles { f -> f.isFile && f.name.endsWith(".json") } ?: emptyArray())
+                .mapNotNull { file ->
+                    runCatching { AppJson.decodeFromString(WeighIn.serializer(), file.readText()) }.getOrNull()
+                }
+                .sortedBy { it.at }
+        }
+    }
+
+    suspend fun saveWeighIn(entry: WeighIn) = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            writeAtomically(File(weighInsDir, "${entry.id}.json"), AppJson.encodeToString(WeighIn.serializer(), entry))
+        }
+    }
+
+    suspend fun deleteWeighIn(id: String) = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            File(weighInsDir, "$id.json").delete()
+            Unit
+        }
+    }
+
+    /** The food library, alphabetical. */
+    suspend fun foods(): List<Food> = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            (foodsDir.listFiles { f -> f.isFile && f.name.endsWith(".json") } ?: emptyArray())
+                .mapNotNull { file ->
+                    runCatching { AppJson.decodeFromString(Food.serializer(), file.readText()) }.getOrNull()
+                }
+                .sortedBy { it.name.lowercase() }
+        }
+    }
+
+    suspend fun saveFood(food: Food) = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            writeAtomically(File(foodsDir, "${food.id}.json"), AppJson.encodeToString(Food.serializer(), food))
+        }
+    }
+
+    suspend fun deleteFood(id: String) = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            File(foodsDir, "$id.json").delete()
+            Unit
+        }
+    }
+
+    /** Diary entries, newest first. */
+    suspend fun diary(): List<DiaryEntry> = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            (diaryDir.listFiles { f -> f.isFile && f.name.endsWith(".json") } ?: emptyArray())
+                .mapNotNull { file ->
+                    runCatching { AppJson.decodeFromString(DiaryEntry.serializer(), file.readText()) }.getOrNull()
+                }
+                .sortedByDescending { it.at }
+        }
+    }
+
+    suspend fun saveDiaryEntry(entry: DiaryEntry) = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            writeAtomically(File(diaryDir, "${entry.id}.json"), AppJson.encodeToString(DiaryEntry.serializer(), entry))
+        }
+    }
+
+    suspend fun deleteDiaryEntry(id: String) = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            File(diaryDir, "$id.json").delete()
             Unit
         }
     }

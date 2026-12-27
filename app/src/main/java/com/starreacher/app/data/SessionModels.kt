@@ -10,6 +10,7 @@ data class SessionSet(
     val targetReps: String = "",
     val weight: String = "",
     val reps: String = "",
+    val rpe: String = "",
     val note: String = "",
     val completed: Boolean = false,
     val completedAt: Long = 0L,
@@ -107,6 +108,7 @@ data class WorkoutSession(
         weight: String,
         reps: String,
         transitionExtraMs: Long,
+        rpe: String = "",
     ): WorkoutSession {
         if (isFinished) return this
         val exIdx = exerciseIndex
@@ -117,6 +119,7 @@ data class WorkoutSession(
         val doneSet = set.copy(
             weight = weight.trim(),
             reps = reps.trim(),
+            rpe = rpe.trim(),
             completed = true,
             completedAt = now,
         )
@@ -284,6 +287,7 @@ data class WorkoutSession(
             targetReps = last?.targetReps.orEmpty(),
             weight = last?.weight.orEmpty(),
             reps = last?.reps.orEmpty(),
+            rpe = last?.rpe.orEmpty(),
             note = "added during workout",
         )
         val updatedEx = ex.copy(sets = ex.sets + newSet)
@@ -424,6 +428,7 @@ fun createSession(
                     targetReps = s.reps,
                     weight = s.weight,
                     reps = s.reps,
+                    rpe = s.rpe,
                     note = s.note,
                 )
             },

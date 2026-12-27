@@ -6,7 +6,7 @@ An Android workout app with:
 
 - **Workout programs** stored on-device as JSON (`filesDir/starreacher/workouts/<id>.json`).
 - **Markdown import** for hand-written workout notes (per-set checklists and one-line-per-exercise lists).
-- **Backup sync over FTP(S) or SMB/SMB2/3** — the device is the primary store and the remote acts as a backup. Settings are synced too (without secrets). If the remote copy of a file is newer, it is imported to the device. Deleting a program, session or photo deletes the remote copy too, unless that remote copy was edited since the last sync (then the edited one wins and is pulled back down). Up to 3 weekly `backups/starreacher-<year>-W<week>.zip` archives are kept on the remote.
+- **Backup sync over FTP(S) or SMB/SMB2/3** — the device is the primary store and the remote acts as a backup. Settings are synced too (without secrets). If the remote copy of a file is newer, it is imported to the device. Deleting a program, session or photo deletes the remote copy too, unless that remote copy was edited since the last sync (then the edited one wins and is pulled back down). Deletions are remembered in `sync_state.json` until they actually reach the server, so a listing that misses a folder can never resurrect a deleted file. Up to 3 weekly `backups/starreacher-<year>-W<week>.zip` archives are kept on the remote.
 - **AI coach** over any OpenAI-compatible chat API (default: Venice.ai), able to edit the selected program, create new programs, and import markdown. Settings loads the endpoint's model list (`GET /models`) the first time it opens (and *Fetch models* refreshes it) so you can pick a model instead of typing its name.
 
 ## Build
@@ -70,6 +70,9 @@ build it up on the program screen:
   never renumbered.
 - The pencil on an exercise card edits its name, scheme, rest and notes; tap a set to edit its
   weight, reps and note.
+- The day header carries its own controls: arrows move the day up or down (its exercises travel
+  with it), the pencil renames it, and the bin deletes it after confirming. The last remaining day
+  cannot be deleted, so a program always has somewhere to train.
 
 ## Coach notes
 
@@ -98,8 +101,9 @@ that program from what you actually did:
 
 - **Logged workouts** — recent sessions plus a per-exercise progression digest (best set per
   session, oldest to newest, with the best weight and change since the first shown session).
-- **Profile and goals** — current/goal body weight, training goal, physique focus and free-form
-  notes, entered in Settings → *Profile and goals*.
+- **Profile and goals** — name, current/goal body weight, height, training goal, physique focus and
+  free-form notes, on their own **Profile** screen (person icon on the main screen), together with the
+  weigh-in ledger and the weight graph.
 - **Progress photos (optional)** — the 4 most recent photos are sent as image parts to a
   vision-capable model, together with their date, body weight and note. The prompt forbids
   estimating body-fat percentage or making medical claims from them.
@@ -134,7 +138,13 @@ screen.
   accurate than 60 m are dropped, sub-3 m jitter is ignored, and jumps faster than 20 m/s or gaps
   over 60 s re-anchor instead of adding distance. Needs the location permission; distance stays
   manual if it is denied.
+- **Pause / auto-pause** - *Pause* stops the clock without counting that stretch. With GPS on, a run
+  that stops moving for 25 s pauses itself and resumes on the next real fix, like a running watch.
+- **Weekly totals** - a *This week* card adds up kilometres and estimated kcal for the current ISO
+  week.
 - **Manual entries** - the + in the top bar adds a run timed elsewhere (duration, distance, note).
+- While GPS is measuring, a silent foreground notification (*Run tracking*) keeps the tracker alive
+  with the screen off; it goes away when the run ends.
 - Finished runs live in `cardio/<id>.json` and sync with the rest of the data.
 
 ## Check-ups
@@ -143,10 +153,10 @@ Body measurements every few weeks, behind the **Check-ups** card on the main scr
 
 - Fields: body weight, height, body fat %, resting HR, waist, notes - all free text. Accepts
   `180 lbs` / `82 kg`, `5'11` / `180 cm`, `17%`, `85 cm` and converts when a number is needed.
-- **Reminder** - Settings -> *Check-ups*: on/off and *Remind every N days* (default 30). A
-  notification fires when the newest check-up is older than that (or, with no check-ups yet, N
-  days after reminders were first enabled), and repeats every N days until a new check-up is
-  logged. Tapping it opens the Check-ups screen. The reminder is armed as an inexact
+- **Reminder** - on the **Profile** screen under *Reminders*: on/off and *Remind every N days*
+  (default 30). A notification fires when the newest check-up is older than that (or, with no
+  check-ups yet, N days after reminders were first enabled), and repeats every N days until a new
+  check-up is logged. Tapping it opens the Check-ups screen. The reminder is armed as an inexact
   `AlarmManager` alarm, so it fires with the app closed and is re-armed after a reboot or app
   update.
 - Saving a check-up with a weight also updates the profile body weight, so the AI coach, the
@@ -158,6 +168,57 @@ Body measurements every few weeks, behind the **Check-ups** card on the main scr
   with high/low value ticks on the left and the first/last dates under the baseline. A check-up
   photo is pinned to its point; otherwise the nearest progress photo within 7 days is drawn
   instead of the dot. Check-up rows also show BMI when both weight and height parse.
+
+## Profile, weigh-ins and reminders
+
+The person icon on the main screen opens **Profile**, which now owns what used to be scattered
+through Settings and the old photos screen:
+
+- **Profile and goals** - name, body weight, height, goal weight, training goal, physique focus and
+  notes. They still live in `settings.json` (`profile`), so the AI coach, the planner and the
+  cardio calorie estimate read them unchanged.
+- **Weigh-ins** - *Log weigh-in* adds a dated reading (`weighins/<id>.json`). Weigh-ins and
+  check-up weights feed one series; the newest weigh-in wins over a check-up, which wins over the
+  profile weight. Everything else (calorie baseline, graph) reads from that.
+- **Weight graph** - the series plotted with high/low ticks and first/last dates. A progress photo
+  taken within 3 days of a weigh-in is drawn on that point, so every picture is correlated with a
+  weight entry; a check-up's own photo always wins for its point.
+- **Training card** - totals, this week's count, volume and PRs from your history.
+- **Photos** - the progress photo list is still reachable from the Profile header.
+- **Reminders** - the shared reminder settings block (check-up, weigh-in, gym days) and the daily
+  nutrition targets. Settings keeps the backup, AI and update sections only.
+
+Reminders are inexact `AlarmManager` alarms re-armed on boot and app update. A weigh-in reminder
+repeats every N days until a weigh-in is logged; the gym reminder fires on the selected ISO
+weekdays at the chosen hour/minute (no days picked means every day). Both are backed by
+`notify/HabitScheduler`, `notify/HabitReceiver` and `notify/HabitNotifier`.
+
+## Nutrition (beta)
+
+The list icon opens **Nutrition (beta)**: a small food library (`foods/<id>.json`) plus a diary
+(`diary/<id>.json`) and daily calorie/protein targets.
+
+- **Barcode scan** - the barcode button opens the camera through `zxing-android-embedded`. A code
+  already in the library logs one serving straight away; otherwise it is looked up on
+  **OpenFoodFacts** and the matched product is saved to the library and logged. Only a code
+  OpenFoodFacts does not know opens the add-food dialog prefilled with it.
+- **OpenFoodFacts search** - type a name in the library search box and tap *Search OpenFoodFacts*
+  to pull matching products. Values are converted from the per-100 g figures OpenFoodFacts stores
+  to the serving size the entry names (or left per 100 g when it names none). Tap a hit to save it
+  and log one serving. OpenFoodFacts is contributor-entered data, so check the label when it
+  matters.
+- **Food dialog** - name, brand, serving label ("100 g", "1 bar"), kcal and protein/carbs/fat.
+  Tap a food to log it in servings.
+- **Today card** - kcal against the target with a progress bar, plus protein/carbs/fat totals.
+- **Targets** - set from the card or from Profile → *Reminders*, or use the suggested target
+  derived from weight, height and the goal text (Mifflin-St Jeor, sex-neutral midpoint, age 30).
+  The maths is a beta estimate, not medical advice.
+
+## Home-screen widget
+
+Long-press the home screen → Widgets → Star Reacher adds a widget showing today's calories against
+the target, the latest weigh-in and the next gym reminder. It uses plain `RemoteViews` (no Glance),
+refreshes on its 30-minute period and whenever data changes in the app, and opens the app on tap.
 
 ## Sound effects
 
@@ -183,7 +244,8 @@ spoken announcer lines). Any real clips you want to use are yours to supply — 
 ## In-app updates
 
 On app start the app silently checks once for a newer release (Settings → *Check for updates on
-app start*, on by default) and shows it under Updates when available. Settings → **Updates** (or
+app start*, on by default) and shows a dismissible *Update available* card on the home screen.
+Settings → **Updates** (or
 the *Check for updates* button) reads the published releases from
 `github.com/aerodevxp/StarReacher` via the GitHub API and offers the newest release whose version
 is higher than the running `versionName` (a stable release beats a pre-release of the same number;
@@ -228,8 +290,8 @@ Each sync compares three hashes per file: local content, remote content, and the
 | deleted | unchanged since last sync | delete from remote |
 | deleted | edited remotely | edited remote copy is pulled back to the device |
 
-- `settings.json` is uploaded with `password` and `aiApiKey` blanked out. When a remote settings file is pulled, the blanked secrets are replaced with the device's own.
-- Workout files are plain `WorkoutProgram` JSON; copying one from another device's backup folder is enough to import it.
+- Deletions are tombstoned in `sync_state.json` (`pendingDeletes` + `pendingDeleteAt`) with the hash the file had when it was deleted. A tombstone removes the server copy on the next sync, still loses to a remote edit, and expires after 45 days. The home screen shows how many are still waiting.
+- Workout files are plain `WorkoutProgram` JSON; copying one from another device's backup folder is enough to import it. Settings also has *Export data (zip)* and *Import data from zip* for moving everything without a backup server.
 
 ## Markdown import
 

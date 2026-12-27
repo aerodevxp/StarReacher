@@ -33,6 +33,21 @@ data class AppSettings(
     val checkupReminderEveryDays: Int = 30,
     val checkupReminderStartedAt: Long = 0L,
     val checkupLastNotifiedAt: Long = 0L,
+    val weighInReminderEnabled: Boolean = false,
+    val weighInReminderEveryDays: Int = 7,
+    val weighInReminderStartedAt: Long = 0L,
+    val weighInLastNotifiedAt: Long = 0L,
+    val gymReminderEnabled: Boolean = false,
+    val gymReminderDays: List<Int> = emptyList(),
+    val gymReminderHour: Int = 18,
+    val gymReminderMinute: Int = 0,
+    val gymLastNotifiedDay: String = "",
+    /** Daily calorie target in kcal; 0 means not set. */
+    val calorieTarget: Int = 0,
+    /** Daily protein target in grams; 0 means not set. */
+    val proteinTargetGrams: Int = 0,
+    /** Version the user dismissed the home-screen update banner for. */
+    val updateDismissedVersion: String = "",
     val profile: CoachProfile = CoachProfile(),
 ) {
     val isSmb: Boolean get() = protocol.equals("SMB", ignoreCase = true)
@@ -52,4 +67,14 @@ data class SyncState(
     val lastMessage: String = "",
     val fileHashes: Map<String, String> = emptyMap(),
     val lastBackupWeek: String = "",
+    /**
+     * Remote names deleted on this device that still need to go from the server, mapped to the
+     * content hash the file had here when it was deleted (blank when unknown). Kept until the
+     * remote copy is actually removed, or until it turns out to have been edited remotely (then
+     * the edit wins), so a listing that misses a folder cannot bring a deleted file back.
+     */
+    val pendingDeletes: Map<String, String> = emptyMap(),
+
+    /** When each pending deletion was recorded, so stale tombstones can be expired. */
+    val pendingDeleteAt: Map<String, Long> = emptyMap(),
 )

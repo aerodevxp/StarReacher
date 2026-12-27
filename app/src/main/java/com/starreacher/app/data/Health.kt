@@ -122,12 +122,19 @@ object HealthCalc {
      * Weight and height used for calorie estimates. The most recent check-up wins; the profile in
      * Settings is the fallback.
      */
-    fun resolve(profile: CoachProfile, checkups: List<Checkup>): HealthBaseline {
+    fun resolve(
+        profile: CoachProfile,
+        checkups: List<Checkup>,
+        weighIns: List<WeighIn> = emptyList(),
+    ): HealthBaseline {
         val latest = checkups.maxByOrNull { it.createdAt }
+        val latestWeighIn = weighIns.maxByOrNull { it.at }
+        val weighInKg = latestWeighIn?.let { parseKg(it.weight) }
         val checkupWeight = latest?.let { parseKg(it.weight) }
         val settingWeight = parseKg(profile.bodyWeight)
-        val weightKg = checkupWeight ?: settingWeight
+        val weightKg = weighInKg ?: checkupWeight ?: settingWeight
         val weightFrom = when {
+            weighInKg != null -> "weigh-in ${shortDate(latestWeighIn!!.at)}"
             checkupWeight != null -> "check-up ${shortDate(latest!!.createdAt)}"
             settingWeight != null -> "Settings"
             else -> ""

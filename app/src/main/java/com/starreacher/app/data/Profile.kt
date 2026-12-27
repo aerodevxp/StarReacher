@@ -9,6 +9,8 @@ import kotlinx.serialization.Serializable
  */
 @Serializable
 data class CoachProfile(
+    /** What the user wants to be called on their profile screen. */
+    val name: String = "",
     val bodyWeight: String = "",
     val height: String = "",
     val goalWeight: String = "",
@@ -18,8 +20,10 @@ data class CoachProfile(
     val updatedAt: Long = 0L,
 ) {
     val isEmpty: Boolean
-        get() = bodyWeight.isBlank() && height.isBlank() && goalWeight.isBlank() &&
-            goal.isBlank() && lookGoal.isBlank() && notes.isBlank()
+        get() = name.isBlank() && bodyWeight.isBlank() && height.isBlank() &&
+            goalWeight.isBlank() && goal.isBlank() && lookGoal.isBlank() && notes.isBlank()
+
+    val displayName: String get() = name.trim().ifBlank { "Your profile" }
 
     fun summary(): String = buildList {
         if (bodyWeight.isNotBlank()) add("current body weight $bodyWeight")

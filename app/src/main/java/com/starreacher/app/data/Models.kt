@@ -19,6 +19,8 @@ data class SetEntry(
     val label: String = "Set 1",
     val weight: String = "",
     val reps: String = "",
+    /** Optional RPE ("8", "8.5", "@9") the user rates a set at. */
+    val rpe: String = "",
     val done: Boolean = false,
     val note: String = "",
 )

@@ -8,6 +8,7 @@ data class HistorySet(
     val label: String = "",
     val weight: String = "",
     val reps: String = "",
+    val rpe: String = "",
     val note: String = "",
     val completedAt: Long = 0L,
     val isPr: Boolean = false,
@@ -116,6 +117,40 @@ object HistoryCalc {
         )
     }
 
+    /** Small aggregate helpers for the Profile training card. */
+    object Stats {
+        fun totalWorkouts(history: List<HistoryEntry>): Int = history.size
+
+        fun totalPrs(history: List<HistoryEntry>): Int = history.sumOf { it.prCount }
+
+        fun totalVolume(history: List<HistoryEntry>): Double = history.sumOf { it.volume }
+
+        fun workoutsThisWeek(history: List<HistoryEntry>, now: Long): Int {
+            val key = weekKey(now)
+            return history.count { weekKey(it.finishedAt) == key }
+        }
+
+        fun volumeThisWeek(history: List<HistoryEntry>, now: Long): Double {
+            val key = weekKey(now)
+            return history.filter { weekKey(it.finishedAt) == key }.sumOf { it.volume }
+        }
+
+        /** Average session volume in pounds over the last [limit] sessions (0 when none). */
+        fun averageVolume(history: List<HistoryEntry>, limit: Int = 10): Double {
+            val recent = history.sortedByDescending { it.finishedAt }.take(limit.coerceAtLeast(1))
+            if (recent.isEmpty()) return 0.0
+            return recent.sumOf { it.volume } / recent.size
+        }
+
+        private fun weekKey(millis: Long): String {
+            val date = java.time.Instant.ofEpochMilli(millis)
+                .atZone(java.time.ZoneId.systemDefault()).toLocalDate()
+            val year = date.get(java.time.temporal.WeekFields.ISO.weekBasedYear())
+            val week = date.get(java.time.temporal.WeekFields.ISO.weekOfWeekBasedYear())
+            return String.format(java.util.Locale.US, "%d-W%02d", year, week)
+        }
+    }
+
     fun historyEntryFor(session: WorkoutSession, priorHistory: List<HistoryEntry>): HistoryEntry {
         val sets = session.exercises.flatMap { ex ->
             ex.sets.filter { it.completed }.map { s ->
@@ -124,6 +159,7 @@ object HistoryCalc {
                     label = s.label,
                     weight = s.weight.trim(),
                     reps = s.reps.trim(),
+                    rpe = s.rpe.trim(),
                     note = s.note,
                     completedAt = s.completedAt,
                 )

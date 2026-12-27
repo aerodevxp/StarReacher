@@ -24,6 +24,9 @@ object TrackMath {
     /** A longer gap between fixes (seconds) restarts the track at the new point. */
     const val MAX_GAP_SECONDS = 60.0
 
+    /** No real movement for this long while auto-tracking pauses the run automatically. */
+    const val AUTO_PAUSE_MS = 25_000L
+
     /** What to do with one incoming fix. */
     data class Decision(
         /** Metres to add to the run; 0 when the fix was rejected or only re-anchored. */

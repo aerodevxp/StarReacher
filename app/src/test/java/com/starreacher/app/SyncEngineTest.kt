@@ -322,4 +322,81 @@ class SyncEngineTest {
         assertFalse(result.ok)
         assertTrue(result.errors.first().contains("connection refused"))
     }
+
+    @Test
+    fun tombstonedDeletionRemovesTheRemoteCopyWithoutAStoredHash() = runTest {
+        val store = tempStore()
+        store.saveSettings(settings())
+        val saved = store.saveProgram(program("Push Day"))
+        val remote = FakeRemote()
+        val engine = SyncEngine(store) { remote }
+        engine.sync(settings())
+
+        val name = "workouts/${saved.id}.json"
+        store.deleteProgram(saved.id)
+        store.recordPendingDeletes(listOf(name))
+        // Simulate a wiped hash map: the tombstone alone must still remove the server copy.
+        store.saveSyncState(store.syncState().copy(fileHashes = emptyMap()))
+
+        val result = engine.sync(settings())
+        assertTrue(result.ok)
+        assertEquals(listOf(name), result.deleted)
+        assertFalse(remote.files.containsKey(name))
+        assertTrue(store.syncState().pendingDeletes.isEmpty())
+    }
+
+    @Test
+    fun remoteEditStillBeatsATombstonedDeletion() = runTest {
+        val store = tempStore()
+        store.saveSettings(settings())
+        val saved = store.saveProgram(program("Push Day"))
+        val remote = FakeRemote()
+        val engine = SyncEngine(store) { remote }
+        engine.sync(settings())
+
+        val name = "workouts/${saved.id}.json"
+        store.deleteProgram(saved.id)
+        store.recordPendingDeletes(listOf(name))
+        store.saveSyncState(store.syncState().copy(fileHashes = emptyMap()))
+        remote.files[name] = AppJson.encodeToString(
+            WorkoutProgram.serializer(), saved.copy(name = "Edited Elsewhere")
+        ).toByteArray()
+        remote.modified[name] = System.currentTimeMillis() + 60_000
+
+        val result = engine.sync(settings())
+        assertTrue(result.ok)
+        assertEquals(listOf(name), result.downloaded)
+        assertEquals("Edited Elsewhere", store.program(saved.id)?.name)
+        assertTrue(store.syncState().pendingDeletes.isEmpty())
+    }
+
+    @Test
+    fun aListingThatMissedTheFolderDoesNotResurrectADeletedProgram() = runTest {
+        val store = tempStore()
+        store.saveSettings(settings())
+        val saved = store.saveProgram(program("Push Day"))
+        val remote = FakeRemote()
+        val full = SyncEngine(store) { remote }
+        full.sync(settings())
+        val name = "workouts/${saved.id}.json"
+
+        store.deleteProgram(saved.id)
+        store.recordPendingDeletes(listOf(name))
+
+        // One round where the server listing omits the workouts folder entirely.
+        val flaky = object : RemoteStorage by remote {
+            override suspend fun list(): List<RemoteEntry> =
+                remote.list().filterNot { it.name.startsWith("workouts/") }
+        }
+        val first = SyncEngine(store) { flaky }.sync(settings())
+        assertTrue(first.ok)
+        assertTrue(remote.files.containsKey(name))
+        assertTrue(store.syncState().pendingDeletes.contains(name))
+
+        // The next full listing still knows it was deleted and removes it.
+        val second = full.sync(settings())
+        assertTrue(second.ok)
+        assertEquals(listOf(name), second.deleted)
+        assertFalse(remote.files.containsKey(name))
+    }
 }

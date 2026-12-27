@@ -24,6 +24,11 @@ import com.starreacher.app.data.AppSettings
 import com.starreacher.app.data.Exercise
 import com.starreacher.app.data.CardioCalc
 import com.starreacher.app.data.CardioEntry
+import com.starreacher.app.data.CoachProfile
+import com.starreacher.app.data.DiaryEntry
+import com.starreacher.app.data.DietCalc
+import com.starreacher.app.data.Food
+import com.starreacher.app.data.WeighIn
 import com.starreacher.app.data.Checkup
 import com.starreacher.app.data.HealthBaseline
 import com.starreacher.app.data.HealthCalc
@@ -42,11 +47,17 @@ import com.starreacher.app.data.createSession
 import com.starreacher.app.data.TrackMath
 import com.starreacher.app.data.newId
 import com.starreacher.app.location.LocationTracker
+import com.starreacher.app.location.RunService
+import com.starreacher.app.notify.HabitCadence
+import com.starreacher.app.notify.HabitNotifier
+import com.starreacher.app.notify.HabitScheduler
 import com.starreacher.app.notify.CheckupReminder
 import com.starreacher.app.notify.CheckupScheduler
 import com.starreacher.app.notify.RestNotifier
 import com.starreacher.app.notify.Sfx
+import com.starreacher.app.nutrition.OpenFoodFacts
 import com.starreacher.app.sync.SyncResult
+import com.starreacher.app.widget.StarWidgetProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -62,6 +73,8 @@ sealed interface Screen {
     data object Workout : Screen
     data object History : Screen
     data object Photos : Screen
+    data object Profile : Screen
+    data object Diet : Screen
     data object Cardio : Screen
     data object Checkups : Screen
     data object Settings : Screen
@@ -114,6 +127,21 @@ class StarReacherViewModel(app: Application) : AndroidViewModel(app) {
     val cardio: StateFlow<List<CardioEntry>> = repo.cardio
     val activeCardio: StateFlow<ActiveCardio?> = repo.activeCardio
     val checkups: StateFlow<List<Checkup>> = repo.checkups
+    val weighIns: StateFlow<List<WeighIn>> = repo.weighIns
+    val foods: StateFlow<List<Food>> = repo.foods
+    val diary: StateFlow<List<DiaryEntry>> = repo.diary
+
+    /** Barcode awaiting manual entry after an OpenFoodFacts miss (null when idle). */
+    private val _scanPrefill = MutableStateFlow<String?>(null)
+    val scanPrefill: StateFlow<String?> = _scanPrefill.asStateFlow()
+
+    /** OpenFoodFacts name-search hits; null until a search has run. */
+    private val _remoteFoods = MutableStateFlow<List<Food>?>(null)
+    val remoteFoods: StateFlow<List<Food>?> = _remoteFoods.asStateFlow()
+
+    /** True while a barcode lookup or name search is in flight. */
+    private val _foodBusy = MutableStateFlow(false)
+    val foodBusy: StateFlow<Boolean> = _foodBusy.asStateFlow()
 
     private val _planBusy = MutableStateFlow(false)
     val planBusy: StateFlow<Boolean> = _planBusy.asStateFlow()
@@ -129,6 +157,9 @@ class StarReacherViewModel(app: Application) : AndroidViewModel(app) {
 
     private val _repsInput = MutableStateFlow("")
     val repsInput: StateFlow<String> = _repsInput.asStateFlow()
+
+    private val _rpeInput = MutableStateFlow("")
+    val rpeInput: StateFlow<String> = _rpeInput.asStateFlow()
 
     private val _updateInfo = MutableStateFlow<UpdateInfo?>(null)
     val updateInfo: StateFlow<UpdateInfo?> = _updateInfo.asStateFlow()
@@ -170,23 +201,41 @@ class StarReacherViewModel(app: Application) : AndroidViewModel(app) {
                 effective = s.copy(checkupReminderStartedAt = System.currentTimeMillis())
                 runCatching { repo.saveSettings(effective) }
             }
+            if (effective.weighInReminderStartedAt <= 0L) {
+                effective = effective.copy(weighInReminderStartedAt = System.currentTimeMillis())
+                runCatching { repo.saveSettings(effective) }
+            }
             maybeRemindCheckup()
+            maybeRemindWeighIn()
             scheduleCheckupReminder(effective)
+            scheduleHabits(effective)
             autoCheckUpdate(effective)
-            if (repo.activeCardio.value?.autoTrack == true) startGpsTracking()
+            autoFetchModelsIfNeeded(effective.aiBaseUrl, effective.aiApiKey)
+            if (repo.activeCardio.value?.autoTrack == true) {
+                startGpsTracking()
+                startRunService()
+            }
         }
         // Hourly check-up reminder check.
         viewModelScope.launch {
             while (true) {
                 delay(60 * 60_000L)
                 maybeRemindCheckup()
+                maybeRemindWeighIn()
             }
         }
-        // Cardio timer ticker: keeps the elapsed clock moving while a run is active.
+        // Cardio ticker: moves the clock, and auto-pauses a GPS run that has stopped moving.
         viewModelScope.launch {
             while (true) {
                 delay(250)
-                if (repo.activeCardio.value != null) _clock.value = System.currentTimeMillis()
+                val active = repo.activeCardio.value ?: continue
+                val now = System.currentTimeMillis()
+                _clock.value = now
+                if (active.autoTrack && !active.isPaused && active.lastFixAt > 0L &&
+                    now - active.lastFixAt > TrackMath.AUTO_PAUSE_MS
+                ) {
+                    repo.persistActiveCardio(active.copy(pausedAt = now, autoPaused = true))
+                }
             }
         }
         viewModelScope.launch {
@@ -230,6 +279,7 @@ class StarReacherViewModel(app: Application) : AndroidViewModel(app) {
                     seededSetId = set?.id
                     _weightInput.value = set?.weight.orEmpty()
                     _repsInput.value = set?.reps.orEmpty()
+                    _rpeInput.value = set?.rpe.orEmpty()
                 }
                 if (s != null) _clock.value = System.currentTimeMillis()
             }
@@ -238,6 +288,7 @@ class StarReacherViewModel(app: Application) : AndroidViewModel(app) {
 
     override fun onCleared() {
         stopGpsTracking()
+        stopRunService()
         super.onCleared()
     }
 
@@ -315,6 +366,33 @@ class StarReacherViewModel(app: Application) : AndroidViewModel(app) {
     fun addDay() {
         val program = _openProgram.value ?: return
         updateProgram(program.copy(days = program.days + WorkoutDay(title = "Day ${program.days.size + 1}")))
+    }
+
+    /** Renames a day; a blank title keeps the existing name. */
+    fun renameDay(dayId: String, title: String) {
+        val program = _openProgram.value ?: return
+        val days = ProgramEdit.renameDay(program.days, dayId, title)
+        if (days == program.days) return
+        updateProgram(program.copy(days = days))
+    }
+
+    /** Deletes a day and everything in it, unless it is the program's only day. */
+    fun deleteDay(dayId: String) {
+        val program = _openProgram.value ?: return
+        val days = ProgramEdit.removeDay(program.days, dayId)
+        if (days.size == program.days.size) {
+            _message.value = "A program needs at least one day"
+            return
+        }
+        updateProgram(program.copy(days = days))
+    }
+
+    /** Moves a day up or down; the workouts inside it travel with it. */
+    fun moveDay(fromIndex: Int, toIndex: Int) {
+        val program = _openProgram.value ?: return
+        val days = ProgramEdit.moveDay(program.days, fromIndex, toIndex)
+        if (days == program.days) return
+        updateProgram(program.copy(days = days))
     }
 
     fun addExercise(
@@ -422,7 +500,9 @@ class StarReacherViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             repo.saveSettings(settings)
             scheduleCheckupReminder(settings)
+            scheduleHabits(settings)
             _message.value = "Settings saved"
+            refreshWidget()
         }
     }
 
@@ -560,6 +640,15 @@ class StarReacherViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** Hides the home-screen update banner for [version] until a newer one ships. */
+    fun dismissUpdate(version: String) {
+        viewModelScope.launch {
+            val s = repo.settings.value
+            if (s.updateDismissedVersion == version) return@launch
+            repo.saveSettings(s.copy(updateDismissedVersion = version))
+        }
+    }
+
     fun downloadAndInstallUpdate() {
         val info = _updateInfo.value ?: return
         if (_updateBusy.value) return
@@ -579,6 +668,97 @@ class StarReacherViewModel(app: Application) : AndroidViewModel(app) {
                 _updateStatus.value = "Download failed: ${e.message ?: e.javaClass.simpleName}"
             } finally {
                 _updateBusy.value = false
+            }
+        }
+    }
+
+    /**
+     * Zips every stored file into the app cache and hands it to the system share sheet, so the
+     * data can leave the device without a backup server. Returns the file when it was created.
+     */
+    fun exportData() {
+        viewModelScope.launch {
+            _busy.value = "Packing export…"
+            try {
+                val file = withContext(Dispatchers.IO) {
+                    val root = repo.store.rootDir
+                    val dir = java.io.File(getApplication<Application>().cacheDir, "exports").apply { mkdirs() }
+                    val stamp = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US)
+                        .format(java.util.Date())
+                    val out = java.io.File(dir, "starreacher-export-$stamp.zip")
+                    java.util.zip.ZipOutputStream(out.outputStream().buffered()).use { zip ->
+                        root.walkTopDown()
+                            .filter { it.isFile && !it.name.endsWith(".tmp") }
+                            .forEach { f ->
+                                val rel = f.relativeTo(root).path.replace('\\', '/')
+                                zip.putNextEntry(java.util.zip.ZipEntry(rel))
+                                f.inputStream().use { it.copyTo(zip) }
+                                zip.closeEntry()
+                            }
+                    }
+                    out
+                }
+                val app = getApplication<Application>()
+                val uri = androidx.core.content.FileProvider.getUriForFile(
+                    app,
+                    "${app.packageName}.updates",
+                    file,
+                )
+                val intent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                    type = "application/zip"
+                    putExtra(android.content.Intent.EXTRA_STREAM, uri)
+                    addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                app.startActivity(android.content.Intent.createChooser(intent, "Export Star Reacher data"))
+                _message.value = "Export ready"
+            } catch (e: Exception) {
+                _message.value = "Export failed: ${e.message ?: e.javaClass.simpleName}"
+            } finally {
+                _busy.value = null
+            }
+        }
+    }
+
+    /** Restores files from a zip written by [exportData] — handy when moving to a new phone. */
+    fun importData(uri: Uri) {
+        viewModelScope.launch {
+            _busy.value = "Importing…"
+            try {
+                val count = withContext(Dispatchers.IO) {
+                    val root = repo.store.rootDir
+                    val rootPath = root.canonicalPath
+                    var restored = 0
+                    getApplication<Application>().contentResolver.openInputStream(uri)?.use { input ->
+                        java.util.zip.ZipInputStream(input.buffered()).use { zip ->
+                            while (true) {
+                                val entry = zip.nextEntry ?: break
+                                if (entry.isDirectory) continue
+                                val name = entry.name.replace(Char(92).toString(), "/").trimStart('/')
+                                if (name.isEmpty() || name.contains("..")) continue
+                                val target = java.io.File(root, name)
+                                if (!target.canonicalPath.startsWith(rootPath + java.io.File.separator)) continue
+                                target.parentFile?.mkdirs()
+                                target.outputStream().use { zip.copyTo(it) }
+                                restored++
+                            }
+                        }
+                    } ?: 0
+                    restored
+                }
+                if (count == 0) {
+                    _message.value = "Nothing to import"
+                } else {
+                    repo.bootstrap()
+                    scheduleCheckupReminder(repo.settings.value)
+                    scheduleHabits(repo.settings.value)
+                    refreshWidget()
+                    _message.value = "Restored $count files"
+                }
+            } catch (e: Exception) {
+                _message.value = "Import failed: ${e.message ?: e.javaClass.simpleName}"
+            } finally {
+                _busy.value = null
             }
         }
     }
@@ -663,6 +843,10 @@ class StarReacherViewModel(app: Application) : AndroidViewModel(app) {
 
     fun setRepsInput(value: String) {
         _repsInput.value = value
+    }
+
+    fun setRpeInput(value: String) {
+        _rpeInput.value = value
     }
 
     fun startWorkout(programId: String, dayId: String) {
@@ -770,12 +954,13 @@ class StarReacherViewModel(app: Application) : AndroidViewModel(app) {
         val set = current.currentSet
         val weight = _weightInput.value.trim().ifBlank { set?.targetWeight.orEmpty() }
         val reps = _repsInput.value.trim().ifBlank { set?.targetReps.orEmpty() }
+        val rpe = _rpeInput.value.trim()
         val extra = repo.settings.value.transitionExtraSeconds.coerceIn(0, 600) * 1000L
         if (repo.settings.value.setSoundEnabled) {
             runCatching { Sfx.playCheckpoint(getApplication<Application>()) }
         }
         viewModelScope.launch {
-            commitSession(current.completeCurrentSet(now, weight, reps, extra))
+            commitSession(current.completeCurrentSet(now, weight, reps, extra, rpe))
         }
     }
 
@@ -938,7 +1123,7 @@ class StarReacherViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Weight/height used for calorie estimates: newest check-up first, Settings as fallback. */
     fun healthBaseline(): HealthBaseline =
-        HealthCalc.resolve(repo.settings.value.profile, repo.checkups.value)
+        HealthCalc.resolve(repo.settings.value.profile, repo.checkups.value, repo.weighIns.value)
 
     fun startCardio(kind: String = "Run", autoTrack: Boolean = false) {
         if (repo.activeCardio.value != null) return
@@ -952,7 +1137,10 @@ class StarReacherViewModel(app: Application) : AndroidViewModel(app) {
                 ),
             )
             _clock.value = System.currentTimeMillis()
-            if (autoTrack) startGpsTracking()
+            if (autoTrack) {
+                startGpsTracking()
+                startRunService()
+            }
         }
     }
 
@@ -961,7 +1149,13 @@ class StarReacherViewModel(app: Application) : AndroidViewModel(app) {
         val active = repo.activeCardio.value ?: return
         viewModelScope.launch {
             repo.persistActiveCardio(active.copy(autoTrack = enabled))
-            if (enabled) startGpsTracking() else stopGpsTracking()
+            if (enabled) {
+                startGpsTracking()
+                startRunService()
+            } else {
+                stopGpsTracking()
+                stopRunService()
+            }
         }
     }
 
@@ -988,6 +1182,17 @@ class StarReacherViewModel(app: Application) : AndroidViewModel(app) {
         locationTracker?.stop()
     }
 
+    /** Holds a foreground notification so a GPS run keeps tracking with the screen off. */
+    private fun startRunService() {
+        runCatching {
+            getApplication<Application>().startForegroundService(RunService.intent(getApplication()))
+        }
+    }
+
+    private fun stopRunService() {
+        runCatching { getApplication<Application>().stopService(RunService.intent(getApplication())) }
+    }
+
     /** Accumulates an accepted fix into the active run; jitter and jumps are filtered by [TrackMath]. */
     private fun onGpsFix(lat: Double, lon: Double, at: Long, accuracyM: Double) {
         val active = repo.activeCardio.value ?: return
@@ -1003,6 +1208,9 @@ class StarReacherViewModel(app: Application) : AndroidViewModel(app) {
         )
         if (!decision.moveAnchor && decision.addMetres <= 0.0) return
         val km = active.distanceKm + decision.addMetres / 1000.0
+        // Real movement ends an auto-pause, the way a running watch does.
+        val resumed = active.autoPaused && decision.addMetres > 0.0
+        val now = System.currentTimeMillis()
         viewModelScope.launch {
             repo.persistActiveCardio(
                 active.copy(
@@ -1010,6 +1218,33 @@ class StarReacherViewModel(app: Application) : AndroidViewModel(app) {
                     lastLat = if (decision.moveAnchor) lat else active.lastLat,
                     lastLon = if (decision.moveAnchor) lon else active.lastLon,
                     lastFixAt = if (decision.moveAnchor) at else active.lastFixAt,
+                    pausedAt = if (resumed) 0L else active.pausedAt,
+                    pausedMs = if (resumed && active.pausedAt > 0L) {
+                        active.pausedMs + (now - active.pausedAt).coerceAtLeast(0L)
+                    } else active.pausedMs,
+                    autoPaused = if (resumed) false else active.autoPaused,
+                ),
+            )
+        }
+    }
+
+    fun pauseCardio() {
+        val active = repo.activeCardio.value ?: return
+        if (active.isPaused) return
+        viewModelScope.launch {
+            repo.persistActiveCardio(active.copy(pausedAt = System.currentTimeMillis()))
+        }
+    }
+
+    fun resumeCardio() {
+        val active = repo.activeCardio.value ?: return
+        if (!active.isPaused) return
+        viewModelScope.launch {
+            val now = System.currentTimeMillis()
+            repo.persistActiveCardio(
+                active.copy(
+                    pausedAt = 0L,
+                    pausedMs = active.pausedMs + (now - active.pausedAt).coerceAtLeast(0L),
                 ),
             )
         }
@@ -1031,9 +1266,10 @@ class StarReacherViewModel(app: Application) : AndroidViewModel(app) {
         val active = repo.activeCardio.value ?: return
         val now = System.currentTimeMillis()
         val baseline = healthBaseline()
+        val elapsed = active.elapsedMs(now)
         val calories = CardioCalc.estimateKcal(
             baseline.weightKg,
-            now - active.startedAt,
+            elapsed,
             active.distanceKm,
             active.kind,
             baseline.heightCm,
@@ -1047,6 +1283,7 @@ class StarReacherViewModel(app: Application) : AndroidViewModel(app) {
             weightKg = baseline.weightKg ?: 0.0,
         )
         stopGpsTracking()
+        stopRunService()
         viewModelScope.launch {
             repo.saveCardio(entry)
             repo.persistActiveCardio(null)
@@ -1061,6 +1298,7 @@ class StarReacherViewModel(app: Application) : AndroidViewModel(app) {
 
     fun discardCardio() {
         stopGpsTracking()
+        stopRunService()
         viewModelScope.launch {
             repo.persistActiveCardio(null)
             _message.value = "Run discarded"
@@ -1093,6 +1331,198 @@ class StarReacherViewModel(app: Application) : AndroidViewModel(app) {
             repo.deleteCardio(id)
             _message.value = "Deleted"
         }
+    }
+
+    // ---- profile, weigh-ins and diet ----------------------------------------------------
+
+    fun openProfile() {
+        _screen.value = Screen.Profile
+    }
+
+    fun closeProfile() {
+        _screen.value = Screen.Programs
+    }
+
+    fun saveProfile(profile: CoachProfile) {
+        viewModelScope.launch {
+            repo.saveProfile(profile)
+            _message.value = "Profile saved"
+        }
+    }
+
+    fun addWeighIn(weight: String, note: String = "") {
+        val text = weight.trim()
+        if (text.isBlank()) return
+        viewModelScope.launch {
+            repo.saveWeighIn(WeighIn(weight = text, note = note.trim()))
+            val s = repo.settings.value
+            runCatching {
+                repo.saveSettings(
+                    s.copy(profile = s.profile.copy(bodyWeight = text, updatedAt = System.currentTimeMillis())),
+                )
+            }
+            scheduleHabits(repo.settings.value)
+            _message.value = "Weigh-in saved"
+            refreshWidget()
+        }
+    }
+
+    fun deleteWeighIn(id: String) {
+        viewModelScope.launch {
+            repo.deleteWeighIn(id)
+            _message.value = "Weigh-in deleted"
+        }
+    }
+
+    fun openDiet() {
+        _screen.value = Screen.Diet
+    }
+
+    fun closeDiet() {
+        _screen.value = Screen.Programs
+    }
+
+    fun saveFood(food: Food) {
+        viewModelScope.launch {
+            repo.saveFood(food)
+            _message.value = "Food saved"
+        }
+    }
+
+    fun deleteFood(id: String) {
+        viewModelScope.launch {
+            repo.deleteFood(id)
+            _message.value = "Food deleted"
+        }
+    }
+
+    /** Logs [servings] of [food] for today. */
+    fun logFood(food: Food, servings: Double) {
+        viewModelScope.launch {
+            repo.saveDiaryEntry(DietCalc.scale(food, servings))
+            _message.value = "Logged"
+            refreshWidget()
+        }
+    }
+
+    fun deleteDiaryEntry(id: String) {
+        viewModelScope.launch {
+            repo.deleteDiaryEntry(id)
+            _message.value = "Removed"
+        }
+    }
+
+    fun saveTargets(calories: Int, proteinGrams: Int) {
+        viewModelScope.launch {
+            val s = repo.settings.value
+            repo.saveSettings(
+                s.copy(
+                    calorieTarget = calories.coerceAtLeast(0),
+                    proteinTargetGrams = proteinGrams.coerceAtLeast(0),
+                ),
+            )
+            _message.value = "Targets saved"
+            refreshWidget()
+        }
+    }
+
+    /**
+     * Handles a scanned barcode. A code already in the library logs one serving straight away;
+     * otherwise OpenFoodFacts is asked and a hit is saved to the library and logged. A miss leaves
+     * the code in [scanPrefill] so the add-food dialog can open filled in.
+     */
+    fun scanBarcode(code: String) {
+        val trimmed = code.trim()
+        if (trimmed.isEmpty()) return
+        repo.foods.value.firstOrNull { it.barcode == trimmed }?.let {
+            logFood(it, 1.0)
+            return
+        }
+        viewModelScope.launch {
+            _foodBusy.value = true
+            val found = runCatching { OpenFoodFacts.lookup(trimmed) }.getOrNull()
+            _foodBusy.value = false
+            if (found != null) {
+                val saved = found.copy(barcode = found.barcode.ifBlank { trimmed })
+                repo.saveFood(saved)
+                logFood(saved, 1.0)
+                _message.value = "Logged ${saved.name} (OpenFoodFacts)"
+            } else {
+                _scanPrefill.value = trimmed
+            }
+        }
+    }
+
+    fun clearScanPrefill() {
+        _scanPrefill.value = null
+    }
+
+    /** Searches OpenFoodFacts by name; hits arrive through [remoteFoods]. */
+    fun searchOpenFoodFacts(query: String) {
+        val q = query.trim()
+        if (q.isEmpty()) {
+            _remoteFoods.value = null
+            return
+        }
+        viewModelScope.launch {
+            _foodBusy.value = true
+            val hits = runCatching { OpenFoodFacts.search(q) }.getOrDefault(emptyList())
+            _foodBusy.value = false
+            _remoteFoods.value = hits
+            if (hits.isEmpty()) _message.value = "No OpenFoodFacts match"
+        }
+    }
+
+    fun clearRemoteFoods() {
+        _remoteFoods.value = null
+    }
+
+    /** Saves an OpenFoodFacts hit to the library (unless it is already there) and logs one serving. */
+    fun acceptRemoteFood(food: Food) {
+        viewModelScope.launch {
+            val existing = repo.foods.value.firstOrNull {
+                (food.barcode.isNotBlank() && it.barcode == food.barcode) ||
+                    it.name.equals(food.name, ignoreCase = true)
+            }
+            val target = existing ?: food
+            if (existing == null) repo.saveFood(food)
+            repo.saveDiaryEntry(DietCalc.scale(target, 1.0))
+            _remoteFoods.value = null
+            _message.value = if (existing != null) {
+                "Logged ${target.name}"
+            } else {
+                "Saved and logged ${target.name}"
+            }
+            refreshWidget()
+        }
+    }
+
+    private fun maybeRemindWeighIn() {
+        val app = getApplication<Application>()
+        val s = repo.settings.value
+        if (!s.weighInReminderEnabled) return
+        val list = repo.weighIns.value
+        val now = System.currentTimeMillis()
+        if (!HabitCadence.isWeighInDue(list, s.weighInReminderEveryDays, s.weighInLastNotifiedAt, now, s.weighInReminderStartedAt)) return
+        if (!NotificationManagerCompat.from(app).areNotificationsEnabled()) return
+        val latest = list.maxOfOrNull { it.at }
+        val days = latest?.let { ((now - it).coerceAtLeast(0L) / 86_400_000L).toInt() }
+        runCatching { HabitNotifier.notifyWeighIn(app, days) }
+        viewModelScope.launch {
+            val updated = repo.settings.value.copy(weighInLastNotifiedAt = now)
+            repo.saveSettings(updated)
+            scheduleHabits(updated)
+        }
+    }
+
+    /** Asks the launcher to redraw any placed home-screen widget. */
+    private fun refreshWidget() {
+        runCatching { StarWidgetProvider.requestUpdate(getApplication()) }
+    }
+
+    /** Arms the gym-day and weigh-in alarms; called whenever the relevant settings change. */
+    private fun scheduleHabits(settings: AppSettings = repo.settings.value) {
+        runCatching { HabitScheduler.schedule(getApplication(), settings, repo.weighIns.value) }
     }
 
     // ---- check-ups ----------------------------------------------------------------------

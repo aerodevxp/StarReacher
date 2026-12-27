@@ -111,8 +111,11 @@ fun CardioScreen(vm: StarReacherViewModel, snackbar: SnackbarHostState) {
     val clock by vm.clock.collectAsState()
     val settings by vm.settings.collectAsState()
     val checkups by vm.checkups.collectAsState()
+    val weighIns by vm.weighIns.collectAsState()
     var showAdd by remember { mutableStateOf(false) }
-    val baseline = remember(settings, checkups) { HealthCalc.resolve(settings.profile, checkups) }
+    val baseline = remember(settings, checkups, weighIns) {
+        HealthCalc.resolve(settings.profile, checkups, weighIns)
+    }
 
     Scaffold(
         containerColor = Color.Transparent,
@@ -149,6 +152,29 @@ fun CardioScreen(vm: StarReacherViewModel, snackbar: SnackbarHostState) {
             }
 
             if (cardio.isNotEmpty()) {
+                item(key = "week") {
+                    val (km, kcal) = remember(cardio) {
+                        CardioCalc.weekTotals(cardio, System.currentTimeMillis())
+                    }
+                    if (km > 0.0) {
+                        Card(Modifier.fillMaxWidth()) {
+                            Column(Modifier.padding(14.dp)) {
+                                Text(
+                                    "This week",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                Text(
+                                    String.format(Locale.US, "%.2f km", km) +
+                                        if (kcal > 0.0) String.format(Locale.US, " · %.0f kcal", kcal) else "",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                            }
+                        }
+                    }
+                }
                 item(key = "head") {
                     Text(
                         "Recent runs",
@@ -269,7 +295,7 @@ private fun ActiveCardioCard(
             grants[Manifest.permission.ACCESS_COARSE_LOCATION] == true
         if (granted) vm.updateCardioAutoTrack(true)
     }
-    val elapsed = (clock - active.startedAt).coerceAtLeast(0L)
+    val elapsed = active.elapsedMs(clock)
     var distanceText by remember(active.startedAt) {
         mutableStateOf(if (active.distanceKm > 0.0) active.distanceKm.toString() else "")
     }
@@ -288,7 +314,7 @@ private fun ActiveCardioCard(
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp)) {
             Text(
-                active.kind,
+                if (active.isPaused) "${active.kind} · paused" else active.kind,
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.SemiBold,
             )
@@ -381,6 +407,15 @@ private fun ActiveCardioCard(
             )
 
             Spacer(Modifier.height(14.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(
+                    onClick = { if (active.isPaused) vm.resumeCardio() else vm.pauseCardio() },
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text(if (active.isPaused) "Resume" else "Pause")
+                }
+            }
+            Spacer(Modifier.height(8.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(onClick = { vm.finishCardio() }, modifier = Modifier.weight(1f)) {
                     Icon(Icons.Default.Check, contentDescription = null)
