@@ -1,5 +1,6 @@
 package com.starreacher.app
 
+import com.starreacher.app.data.Food
 import com.starreacher.app.nutrition.OpenFoodFacts
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -87,6 +88,85 @@ class OpenFoodFactsTest {
         assertEquals(2, hits.size)
         assertEquals(listOf("1", "3"), hits.map { it.barcode })
         assertTrue(hits.all { it.name == "Nutella" })
+    }
+
+    @Test
+    fun parsesSearchALiciousHitsAndStripsBrandTags() {
+        val payload = """
+            {"count":3,"hits":[
+              {"code":"0008820835931","product_name":"Chicken Breast","brands":["xx:Meijer"],
+               "serving_size":"1 serving (113 g)","serving_quantity":113,
+               "nutriments":{"energy-kcal_100g":107,"proteins_100g":22,"fat_100g":2}},
+              {"code":"2","product_name":"","brands":["xx:Fresh"],"nutriments":{"energy-kcal_100g":100}},
+              {"code":"3","product_name":"No energy","brands":null,"nutriments":{}}
+            ]}
+        """.trimIndent()
+        val hits = OpenFoodFacts.parseSearch(payload)
+        assertEquals(1, hits.size)
+        val food = hits[0]
+        assertEquals("Chicken Breast", food.name)
+        assertEquals("Meijer", food.brand)
+        assertEquals("0008820835931", food.barcode)
+        assertEquals("113 g", food.servingLabel)
+        // 107 kcal / 100 g scaled to a 113 g serving.
+        assertEquals(120.9, food.kcal, 0.05)
+        assertEquals(24.9, food.proteinG, 0.05)
+    }
+
+    @Test
+    fun readsEnergyKjFromSearchALiciousWhenKcalIsMissing() {
+        val payload = """
+            {"hits":[{"code":"9","product_name":"Bar","nutriments":{"energy-kj_100g":1000}}]}
+        """.trimIndent()
+        val hits = OpenFoodFacts.parseSearch(payload)
+        assertEquals(1, hits.size)
+        assertEquals(239.0, hits[0].kcal, 1.0)
+    }
+
+    @Test
+    fun ranksFoodNameMatchesAheadOfBrandAndPartials() {
+        val hits = listOf(
+            Food(name = "Chocolate Wafer", brand = "Oats Co"),
+            Food(name = "Protein Bar Oats", brand = "Big Co"),
+            Food(name = "Oats"),
+            Food(name = "Oats and oat bran"),
+            Food(name = "Banana Oatmeal"),
+        )
+        val ranked = OpenFoodFacts.rankByQuery(hits, "oats")
+        assertEquals(
+            listOf("Oats", "Oats and oat bran", "Protein Bar Oats", "Chocolate Wafer", "Banana Oatmeal"),
+            ranked.map { it.name },
+        )
+    }
+
+    @Test
+    fun ranksMultiWordMatchesAndKeepsServerOrderInsideABand() {
+        val hits = listOf(
+            Food(name = "Almond Butter"),
+            Food(name = "Peanut Proud Butter"),
+            Food(name = "Creamy Peanut Butter"),
+            Food(name = "Peanut Butter Cups"),
+            Food(name = "Peanut Butter"),
+            Food(name = "Peanut Butter"),
+        )
+        val ranked = OpenFoodFacts.rankByQuery(hits, "peanut butter")
+        assertEquals(
+            listOf(
+                "Peanut Butter",
+                "Peanut Butter",
+                "Peanut Butter Cups",
+                "Creamy Peanut Butter",
+                "Peanut Proud Butter",
+                "Almond Butter",
+            ),
+            ranked.map { it.name },
+        )
+    }
+
+    @Test
+    fun rankByQueryWithBlankQueryLeavesTheListAlone() {
+        val hits = listOf(Food(name = "B"), Food(name = "A"))
+        assertEquals(listOf("B", "A"), OpenFoodFacts.rankByQuery(hits, "  ").map { it.name })
     }
 
     @Test

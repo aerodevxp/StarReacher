@@ -19,8 +19,9 @@ import kotlin.math.roundToInt
 
 /**
  * OpenFoodFacts client: free, no API key. A barcode resolves through
- * `/api/v2/product/<code>.json` and a name search through `/cgi/search.pl`. Parsing is pure so it
- * can be unit-tested; [lookup] and [search] do the HTTP calls.
+ * `/api/v2/product/<code>.json`; a name search goes through the Search-a-licious endpoint
+ * (`search.openfoodfacts.org/search`, with the legacy `/cgi/search.pl` as a fallback). Parsing is
+ * pure so it can be unit-tested; [lookup] and [search] do the HTTP calls.
  *
  * OpenFoodFacts stores nutrition per 100 g. When the entry names its serving size, values are
  * scaled to that serving so one "serving" in the diary matches the pack; otherwise they stay per
@@ -28,6 +29,7 @@ import kotlin.math.roundToInt
  */
 object OpenFoodFacts {
     private const val BASE = "https://world.openfoodfacts.org"
+    private const val SEARCH_BASE = "https://search.openfoodfacts.org/search"
     private const val USER_AGENT = "StarReacher (Android)"
     private const val FIELDS =
         "code,product_name,product_name_en,brands,serving_size,serving_quantity,nutriments"
@@ -50,15 +52,60 @@ object OpenFoodFacts {
         parseProduct(get("$BASE/api/v2/product/$code.json?fields=$FIELDS"), code)
     }
 
-    /** Name search; the results are ready to save to the library or log straight away. */
+    /**
+     * Name search; the results are ready to save to the library or log straight away.
+     *
+     * Queries Search-a-licious (plain text, a wide page) and then ranks the hits locally by how
+     * the food name matches [query]: exact, prefix, contains, all words, then everything else.
+     * The legacy `/cgi/search.pl` full-text search also matched brand and contributor fields,
+     * which is why a query like "oats" came back with company entries; it is only used when the
+     * newer endpoint returns nothing.
+     */
     suspend fun search(query: String, limit: Int = 10): List<Food> = withContext(Dispatchers.IO) {
         val q = query.trim()
         if (q.isEmpty()) return@withContext emptyList()
-        val encoded = URLEncoder.encode(q, "UTF-8").replace("+", "%20")
-        val url = "$BASE/cgi/search.pl?search_terms=$encoded&search_simple=1&action=process" +
-            "&json=1&page_size=${limit.coerceIn(1, 25)}&fields=$FIELDS"
-        parseSearch(get(url), limit)
+        val cap = limit.coerceIn(1, 25)
+        // Fetch a wider page than shown so the name ranking has something to sort; the endpoint
+        // accepts 50 and the app only displays `limit`.
+        val fetch = maxOf(cap, 40).coerceAtMost(50)
+        val fields = URLEncoder.encode(FIELDS, "UTF-8").replace("+", "%20")
+        val plain = URLEncoder.encode(q, "UTF-8").replace("+", "%20")
+
+        val hits = searchRemote("$SEARCH_BASE?q=$plain&page_size=$fetch&fields=$fields", fetch)
+        if (hits.isNotEmpty()) return@withContext rankByQuery(hits, q).take(cap)
+
+        val legacy = searchRemote(
+            "$BASE/cgi/search.pl?search_terms=$plain&search_simple=1&action=process" +
+                "&json=1&page_size=$fetch&fields=$fields",
+            fetch,
+        )
+        rankByQuery(legacy, q).take(cap)
     }
+
+    /**
+     * Sorts hits so a food whose name matches [query] comes first: exact name, prefix, contains,
+     * all query words present, then the rest (brand-only hits and loose matches). Ties keep the
+     * server order. The sort is stable, so the endpoint's own relevance still breaks ties.
+     */
+    fun rankByQuery(hits: List<Food>, query: String): List<Food> {
+        val q = query.trim().lowercase(Locale.US)
+        if (q.isEmpty()) return hits
+        val tokens = q.split(' ').filter { it.isNotEmpty() }
+        return hits.sortedBy { food ->
+            val name = food.name.trim().lowercase(Locale.US)
+            when {
+                name == q -> 0
+                name.startsWith(q) -> 1
+                name.contains(q) -> 2
+                tokens.isNotEmpty() && tokens.all { it in name } -> 3
+                else -> 4
+            }
+        }
+    }
+
+    /** One search request; a network or server error is an empty result so the caller can fall back. */
+    private fun searchRemote(url: String, limit: Int): List<Food> =
+        runCatching { parseSearch(get(url), limit) }.getOrDefault(emptyList())
 
     /**
      * Parses one product payload: the v2 wrapper (`{"product": {...}}`) or the bare product object
@@ -72,12 +119,16 @@ object OpenFoodFacts {
         return productToFood(product, fallbackBarcode)
     }
 
-    /** Parses the search endpoint's `products` array, skipping rows without usable nutrition. */
+    /**
+     * Parses a search reply, skipping rows without usable nutrition. Search-a-licious wraps rows in
+     * `hits`; the legacy endpoint uses `products`.
+     */
     fun parseSearch(payload: String, limit: Int = 10): List<Food> {
         val root = runCatching { json.parseToJsonElement(payload) }.getOrNull() as? JsonObject
             ?: return emptyList()
-        val products = root["products"] as? JsonArray ?: return emptyList()
-        return products.asSequence()
+        val rows = (root["hits"] as? JsonArray) ?: (root["products"] as? JsonArray)
+            ?: return emptyList()
+        return rows.asSequence()
             .mapNotNull { (it as? JsonObject)?.let { p -> productToFood(p, "") } }
             .distinctBy { it.barcode.ifBlank { it.name.lowercase(Locale.US) } }
             .take(limit.coerceAtLeast(1))
@@ -100,7 +151,7 @@ object OpenFoodFacts {
         val label = servingGrams?.let { "${formatGrams(it)} g" } ?: "100 g"
         return Food(
             name = name.take(80),
-            brand = text(product, "brands")?.substringBefore(",")?.trim().orEmpty().take(60),
+            brand = brand(product).take(60),
             barcode = code,
             servingLabel = label,
             kcal = round1(kcal100 * scale),
@@ -114,6 +165,7 @@ object OpenFoodFacts {
     private fun kcalPer100g(nutriments: JsonObject): Double? {
         number(nutriments, "energy-kcal_100g")?.takeIf { it > 0.0 }?.let { return it }
         number(nutriments, "energy-kcal")?.takeIf { it > 0.0 }?.let { return it }
+        number(nutriments, "energy-kj_100g")?.takeIf { it > 0.0 }?.let { return it / 4.184 }
         val energy = number(nutriments, "energy_100g")?.takeIf { it > 0.0 }
             ?: number(nutriments, "energy")?.takeIf { it > 0.0 }
             ?: return null
@@ -135,6 +187,19 @@ object OpenFoodFacts {
         else String.format(Locale.US, "%.1f", grams)
 
     private fun round1(value: Double): Double = (value * 10.0).roundToInt() / 10.0
+
+    /** Search-a-licious sends brands as an array of tags like `["xx:kirkland"]`. */
+    private fun brand(product: JsonObject): String {
+        val raw = when (val element = product["brands"]) {
+            is JsonArray -> element.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }.firstOrNull()
+            is JsonPrimitive -> element.contentOrNull
+            else -> null
+        }.orEmpty()
+        val first = raw.substringBefore(",").trim()
+        val idx = first.indexOf(':')
+        val prefixed = idx > 0 && first.substring(0, idx).matches(Regex("[a-z]{2}"))
+        return if (prefixed) first.substring(idx + 1) else first
+    }
 
     private fun number(obj: JsonObject, key: String): Double? =
         (obj[key] as? JsonPrimitive)?.doubleOrNull

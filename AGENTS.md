@@ -58,10 +58,13 @@ Source root: `app/src/main/java/com/starreacher/app/`
 - `update/Updater.kt` — GitHub release check (`/releases`) with an Atom-feed fallback
   (`/releases.atom`, used when the unauthenticated API hits its 60/hour 403), plus APK download
   and install via `FileProvider`.
-- `nutrition/OpenFoodFacts.kt` — barcode lookup (`/api/v2/product/<code>.json`) and name search
-  (`/cgi/search.pl`) against OpenFoodFacts; free, no API key. Per-100 g values are scaled to the
-  product's serving size when it names one. Parsing is pure (`parseProduct`/`parseSearch`) and
-  covered by `OpenFoodFactsTest`; `lookup`/`search` do the OkHttp calls.
+- `nutrition/OpenFoodFacts.kt` — barcode lookup (`/api/v2/product/<code>.json`) and name
+  search against OpenFoodFacts; free, no API key. Search queries Search-a-licious
+  (`search.openfoodfacts.org/search`, a wide 40-hit page) and ranks locally with `rankByQuery`
+  so food-name matches come before brand/contributor hits; `/cgi/search.pl` is the fallback when
+  that returns nothing. Per-100 g values are scaled to the product's serving size when it names
+  one. Parsing is pure (`parseProduct`/`parseSearch`, which accepts both `hits` and `products`
+  arrays) and covered by `OpenFoodFactsTest`; `lookup`/`search` do the OkHttp calls.
 - `sync/` — `RemoteStorage` interface (`FtpRemoteStorage`, `SmbRemoteStorage`) and `SyncEngine`.
 - `location/` — `LocationTracker` streams platform location fixes for GPS cardio distance;
   `RunService` holds a silent foreground notification so a GPS run survives the screen going off.

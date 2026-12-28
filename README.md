@@ -204,8 +204,11 @@ daily calorie/protein targets.
   **OpenFoodFacts** and the matched product is saved to the library and logged. Only a code
   OpenFoodFacts does not know opens the add-food dialog prefilled with it.
 - **Auto-search** - typing in the search box queries the library immediately and OpenFoodFacts
-  after a short pause (the last keystroke wins, stale replies are dropped). Saved foods are listed
-  first, then OpenFoodFacts hits that are not already in the library. An empty box lists your
+  after a short pause (the last keystroke wins, stale replies are dropped). The Search-a-licious
+  endpoint is queried plainly and the hits are ranked locally by food-name match (exact, prefix,
+  contains, then all words), so brand or contributor hits sink below foods whose names actually
+  match. Saved foods are listed first, then OpenFoodFacts hits that are not already in the
+  library. An empty box lists your
   **last 5 logged foods** instead of the whole library. Values are converted from the per-100 g
   figures OpenFoodFacts stores to the serving size the entry names (or left per 100 g when it
   names none). Tap a hit to save it and log one serving. OpenFoodFacts is contributor-entered
