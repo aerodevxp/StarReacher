@@ -68,9 +68,18 @@ Source root: `app/src/main/java/com/starreacher/app/`
 - `sync/` — `RemoteStorage` interface (`FtpRemoteStorage`, `SmbRemoteStorage`) and `SyncEngine`.
 - `location/` — `LocationTracker` streams platform location fixes for GPS cardio distance;
   `RunService` holds a silent foreground notification so a GPS run survives the screen going off.
+  `data/Cardio.kt` also holds `TrackPoint`/`RouteMath`, the pure route append (deduped, capped) and
+  projection used by the in-app route map.
 - `notify/` — rest-timer, check-up, weigh-in and gym-day notifications. `CheckupScheduler` and
   `HabitScheduler` arm inexact `AlarmManager` alarms; `CheckupAlarmReceiver` and `HabitReceiver`
-  post them and re-arm after reboot/app update.
+  post them and re-arm after reboot/app update. The check-up reminder is a persistent nudge: once
+  overdue, `CheckupNotifier` posts an ongoing notification that `CheckupScheduler` re-posts every
+  30 minutes (and via the `ACTION_SWIPED` delete intent when swiped away) until the user logs a
+  check-up, gives a reason (a `CheckupDeferral`), snoozes it (`checkupSnoozeUntil`, treated as
+  handled until it expires), or the day ends. The first post of the day alerts; re-posts are
+  silent (`setSilent`). `CheckupCadence` holds the day-key rules (`activeNudgeDay`, `overdue`,
+  `nextMorning`, `eveningSnoozeUntil`). The rest notification ticks itself via a chronometer
+  (`RestNotifier.updateRest`), so the ViewModel only reposts it on content changes or every 10 s.
 - `widget/` — `StarWidgetProvider` draws the home-screen widget with `RemoteViews` (calories,
   latest weigh-in, next gym reminder).
 
@@ -79,8 +88,8 @@ Source root: `app/src/main/java/com/starreacher/app/`
 Everything lives under `filesDir/starreacher/` so each file can sync independently:
 
 - `workouts/<id>.json`, `history/<id>.json`, `photos/<id>.jpg` + `photos/<id>.json`,
-  `cardio/<id>.json`, `checkups/<id>.json`, `weighins/<id>.json`, `foods/<id>.json`,
-  `diary/<id>.json`
+  `cardio/<id>.json`, `checkups/<id>.json`, `deferrals/<id>.json`, `weighins/<id>.json`,
+  `foods/<id>.json`, `diary/<id>.json`
 - `settings.json`, `sync_state.json`, `active_session.json`, `active_cardio.json`
 
 Rules to preserve when editing data code:

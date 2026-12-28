@@ -79,12 +79,14 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.starreacher.app.BuildConfig
+import com.starreacher.app.MainActivity
 import com.starreacher.app.ai.AiModelOption
 import com.starreacher.app.data.AppSettings
 import com.starreacher.app.update.Updater
 import com.starreacher.app.data.Exercise
 import com.starreacher.app.data.SetEntry
 import com.starreacher.app.data.WorkoutDay
+import com.starreacher.app.data.CheckupSkipReasons
 import com.starreacher.app.data.WorkoutProgram
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -103,6 +105,63 @@ fun StarReacherApp(vm: StarReacherViewModel) {
             snackbar.showSnackbar(m)
             vm.clearMessage()
         }
+    }
+
+    val reasonPrompt by vm.reasonPrompt.collectAsState()
+    if (reasonPrompt) {
+        var reason by remember { mutableStateOf("") }
+        var code by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { vm.dismissReasonPrompt() },
+            title = { Text("Skip today's check-up?") },
+            text = {
+                Column {
+                    Text(
+                        "Tell your coach why you can't do the check-up today. The reason is saved with your data and shown when the coach reviews your check-ups.",
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        CheckupSkipReasons.OPTIONS.forEach { (c, label) ->
+                            FilterChip(
+                                selected = code == c,
+                                onClick = { code = if (code == c) "" else c },
+                                label = { Text(label) },
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = reason,
+                        onValueChange = { reason = it },
+                        label = { Text("Details (optional)") },
+                        singleLine = false,
+                        maxLines = 4,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedButton(
+                        onClick = {
+                            vm.dismissReasonPrompt()
+                            vm.snoozeCheckup()
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text("Remind me tonight") }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = code.isNotBlank() || reason.isNotBlank(),
+                    onClick = { vm.deferCheckup(reason, code) },
+                ) { Text("Save reason") }
+            },
+            dismissButton = {
+                TextButton(onClick = { vm.dismissReasonPrompt() }) { Text("Cancel") }
+            },
+        )
     }
 
     val pendingDeletions by vm.pendingDeletions.collectAsState()
@@ -179,65 +238,38 @@ fun StarReacherApp(vm: StarReacherViewModel) {
 
 @Composable
 private fun FitnessShortcuts(
-    cardioCount: Int,
-    cardioActive: Boolean,
     lastCheckupAt: Long?,
-    onCardio: () -> Unit,
     onCheckups: () -> Unit,
 ) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        StarCard(Modifier.weight(1f).clickable { onCardio() }) {
-            Column(Modifier.padding(12.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        Icons.Default.PlayArrow,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                    )
-                    Spacer(Modifier.width(4.dp))
-                    Text(
-                        "Cardio",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                }
-                Spacer(Modifier.height(2.dp))
+    // Cardio lives in the bottom-bar pane now; the home screen only keeps the check-up shortcut.
+    StarCard(Modifier.fillMaxWidth().clickable { onCheckups() }) {
+        Row(
+            modifier = Modifier.padding(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                Icons.Default.Favorite,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+            )
+            Spacer(Modifier.width(8.dp))
+            Column(Modifier.weight(1f)) {
                 Text(
-                    when {
-                        cardioActive -> "Timer running"
-                        cardioCount == 0 -> "No runs yet"
-                        else -> "$cardioCount logged"
-                    },
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    "Check-ups",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
                 )
-            }
-        }
-        StarCard(Modifier.weight(1f).clickable { onCheckups() }) {
-            Column(Modifier.padding(12.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        Icons.Default.Favorite,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                    )
-                    Spacer(Modifier.width(4.dp))
-                    Text(
-                        "Check-ups",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                }
-                Spacer(Modifier.height(2.dp))
                 Text(
                     lastCheckupAt?.let { "Last ${formatDay(it)}" } ?: "None yet",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
+            Text(
+                "Open",
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.primary,
+            )
         }
     }
 }
@@ -247,8 +279,6 @@ private fun FitnessShortcuts(
 private fun ProgramsScreen(vm: StarReacherViewModel, snackbar: SnackbarHostState) {
     val programs by vm.programs.collectAsState()
     val session by vm.session.collectAsState()
-    val cardio by vm.cardio.collectAsState()
-    val activeCardio by vm.activeCardio.collectAsState()
     val checkups by vm.checkups.collectAsState()
     val updateInfo by vm.updateInfo.collectAsState()
     val settings by vm.settings.collectAsState()
@@ -302,10 +332,7 @@ private fun ProgramsScreen(vm: StarReacherViewModel, snackbar: SnackbarHostState
                 )
                 Spacer(Modifier.height(20.dp))
                 FitnessShortcuts(
-                    cardioCount = cardio.size,
-                    cardioActive = activeCardio != null,
                     lastCheckupAt = checkups.maxOfOrNull { it.createdAt },
-                    onCardio = { vm.openCardio() },
                     onCheckups = { vm.openCheckups() },
                 )
             }
@@ -360,10 +387,7 @@ private fun ProgramsScreen(vm: StarReacherViewModel, snackbar: SnackbarHostState
                 }
                 item(key = "shortcuts") {
                     FitnessShortcuts(
-                        cardioCount = cardio.size,
-                        cardioActive = activeCardio != null,
                         lastCheckupAt = checkups.maxOfOrNull { it.createdAt },
-                        onCardio = { vm.openCardio() },
                         onCheckups = { vm.openCheckups() },
                     )
                 }

@@ -30,6 +30,8 @@ import com.starreacher.app.data.DietCalc
 import com.starreacher.app.data.Food
 import com.starreacher.app.data.WeighIn
 import com.starreacher.app.data.Checkup
+import com.starreacher.app.data.CheckupCadence
+import com.starreacher.app.data.CheckupDeferral
 import com.starreacher.app.data.HealthBaseline
 import com.starreacher.app.data.HealthCalc
 import com.starreacher.app.data.HistoryEntry
@@ -44,6 +46,7 @@ import com.starreacher.app.data.WorkoutDay
 import com.starreacher.app.data.WorkoutProgram
 import com.starreacher.app.data.WorkoutSession
 import com.starreacher.app.data.createSession
+import com.starreacher.app.data.RouteMath
 import com.starreacher.app.data.TrackMath
 import com.starreacher.app.data.newId
 import com.starreacher.app.location.LocationTracker
@@ -51,6 +54,7 @@ import com.starreacher.app.location.RunService
 import com.starreacher.app.notify.HabitCadence
 import com.starreacher.app.notify.HabitNotifier
 import com.starreacher.app.notify.HabitScheduler
+import com.starreacher.app.notify.CheckupNotifier
 import com.starreacher.app.notify.CheckupReminder
 import com.starreacher.app.notify.CheckupScheduler
 import com.starreacher.app.notify.RestNotifier
@@ -129,7 +133,12 @@ class StarReacherViewModel(app: Application) : AndroidViewModel(app) {
     val cardio: StateFlow<List<CardioEntry>> = repo.cardio
     val activeCardio: StateFlow<ActiveCardio?> = repo.activeCardio
     val checkups: StateFlow<List<Checkup>> = repo.checkups
+    val deferrals: StateFlow<List<CheckupDeferral>> = repo.deferrals
     val weighIns: StateFlow<List<WeighIn>> = repo.weighIns
+
+    /** True when the persistent check-up nudge wants a reason for skipping today. */
+    private val _reasonPrompt = MutableStateFlow(false)
+    val reasonPrompt: StateFlow<Boolean> = _reasonPrompt.asStateFlow()
     val foods: StateFlow<List<Food>> = repo.foods
     val diary: StateFlow<List<DiaryEntry>> = repo.diary
 
@@ -187,7 +196,8 @@ class StarReacherViewModel(app: Application) : AndroidViewModel(app) {
 
     private var seededSetId: String? = null
     private var chatHistory: List<AiMessage> = emptyList()
-    private var lastRestNotificationSecond: Long = -1L
+    private var lastRestContentKey: String = ""
+    private var lastRestPostAt: Long = 0L
     private var locationTracker: LocationTracker? = null
     private var autoModelsAttempted = false
 
@@ -302,10 +312,12 @@ class StarReacherViewModel(app: Application) : AndroidViewModel(app) {
         _screen.value = screen
     }
 
-    /** Handles notification taps that open a specific screen (see CheckupNotifier). */
+    /** Handles notification taps that open a specific screen or prompt (see CheckupNotifier). */
     fun handleIntentAction(action: String?) {
-        if (action == MainActivity.ACTION_CHECKUPS) {
-            _screen.value = Screen.Checkups
+        when (action) {
+            MainActivity.ACTION_CHECKUPS -> _screen.value = Screen.Checkups
+            MainActivity.ACTION_CHECKUP_REASON -> _reasonPrompt.value = true
+            MainActivity.ACTION_CHECKUP_SNOOZE -> snoozeCheckup()
         }
     }
 
@@ -816,15 +828,23 @@ class StarReacherViewModel(app: Application) : AndroidViewModel(app) {
         if (remainingMs <= 0L) return
         val app = getApplication<Application>()
         if (!NotificationManagerCompat.from(app).areNotificationsEnabled()) return
-        val secondKey = (remainingMs + 999L) / 1000L
-        if (secondKey == lastRestNotificationSecond) return
-        lastRestNotificationSecond = secondKey
+        // The notification ticks itself via a chronometer, so reposting every second would only
+        // reset the countdown. Repost when the phase/set changes (content) or every 10 seconds
+        // (progress bar), whichever comes first.
+        val now = System.currentTimeMillis()
+        val contentKey = session.phase.name + "/" + (session.currentExercise?.name ?: "") +
+            "/" + (session.currentSet?.label ?: "")
+        val repost = contentKey != lastRestContentKey || now - lastRestPostAt >= 10_000L
+        if (!repost) return
+        lastRestContentKey = contentKey
+        lastRestPostAt = now
         runCatching { RestNotifier.updateRest(app, remainingMs, session) }
     }
 
     private fun clearRestNotification() {
-        if (lastRestNotificationSecond < 0L) return
-        lastRestNotificationSecond = -1L
+        if (lastRestPostAt == 0L) return
+        lastRestPostAt = 0L
+        lastRestContentKey = ""
         runCatching { RestNotifier.clear(getApplication()) }
     }
 
@@ -832,7 +852,8 @@ class StarReacherViewModel(app: Application) : AndroidViewModel(app) {
         val app = getApplication<Application>()
         val s = repo.settings.value
         runCatching { RestNotifier.clear(app) }
-        lastRestNotificationSecond = -1L
+        lastRestPostAt = 0L
+        lastRestContentKey = ""
         if (s.restSoundEnabled) Sfx.playRestDone(app)
         if (s.restNotificationEnabled && NotificationManagerCompat.from(app).areNotificationsEnabled()) {
             runCatching { RestNotifier.notifyDone(app, session) }
@@ -934,7 +955,13 @@ class StarReacherViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             try {
                 val advisor = repo.newAdvisor(s)
-                val text = advisor.advise(entry, repo.recentBefore(entry), repo.programFor(entry), s.profile)
+                val text = advisor.advise(
+                    entry,
+                    repo.recentBefore(entry),
+                    repo.programFor(entry),
+                    s.profile,
+                    repo.deferrals.value,
+                )
                 repo.saveAdvice(entry.id, text)
                 _message.value = "Coach note saved"
             } catch (e: Exception) {
@@ -1213,10 +1240,17 @@ class StarReacherViewModel(app: Application) : AndroidViewModel(app) {
         // Real movement ends an auto-pause, the way a running watch does.
         val resumed = active.autoPaused && decision.addMetres > 0.0
         val now = System.currentTimeMillis()
+        // Only record fixes that actually move the anchor, so the route stays clean.
+        val route = if (decision.moveAnchor) {
+            RouteMath.append(active.route, lat, lon, at)
+        } else {
+            active.route
+        }
         viewModelScope.launch {
             repo.persistActiveCardio(
                 active.copy(
                     distanceKm = km,
+                    route = route,
                     lastLat = if (decision.moveAnchor) lat else active.lastLat,
                     lastLon = if (decision.moveAnchor) lon else active.lastLon,
                     lastFixAt = if (decision.moveAnchor) at else active.lastFixAt,
@@ -1283,6 +1317,7 @@ class StarReacherViewModel(app: Application) : AndroidViewModel(app) {
             distanceKm = active.distanceKm,
             calories = calories,
             weightKg = baseline.weightKg ?: 0.0,
+            route = active.route,
         )
         stopGpsTracking()
         stopRunService()
@@ -1332,6 +1367,45 @@ class StarReacherViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             repo.deleteCardio(id)
             _message.value = "Deleted"
+        }
+    }
+
+    /**
+     * Writes the run's GPS route as a GPX file into the app cache and hands it to the system
+     * share sheet, so it can be imported into Strava, Komoot and friends.
+     */
+    fun exportGpx(entry: CardioEntry) {
+        if (entry.route.size < 2) {
+            _message.value = "No GPS route recorded for this run"
+            return
+        }
+        viewModelScope.launch {
+            try {
+                val file = withContext(Dispatchers.IO) {
+                    val dir = java.io.File(getApplication<Application>().cacheDir, "exports").apply { mkdirs() }
+                    val stamp = java.text.SimpleDateFormat("yyyy-MM-dd-HHmm", java.util.Locale.US)
+                        .format(java.util.Date(entry.startedAt))
+                    val out = java.io.File(dir, "starreacher-" + entry.kind.lowercase() + "-" + stamp + ".gpx")
+                    out.writeText(RouteMath.toGpx(entry.route, entry.note.ifBlank { entry.kind }))
+                    out
+                }
+                val app = getApplication<Application>()
+                val uri = androidx.core.content.FileProvider.getUriForFile(
+                    app,
+                    app.packageName + ".updates",
+                    file,
+                )
+                val intent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                    type = "application/gpx+xml"
+                    putExtra(android.content.Intent.EXTRA_STREAM, uri)
+                    addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                app.startActivity(android.content.Intent.createChooser(intent, "Share GPX route"))
+                _message.value = "GPX export ready"
+            } catch (e: Exception) {
+                _message.value = "Export failed: " + (e.message ?: e.javaClass.simpleName)
+            }
         }
     }
 
@@ -1588,6 +1662,11 @@ class StarReacherViewModel(app: Application) : AndroidViewModel(app) {
                     ),
                 )
             }
+            val s = repo.settings.value
+            if (s.checkupNudgeDayKey.isNotBlank()) {
+                repo.saveSettings(s.copy(checkupNudgeDayKey = ""))
+            }
+            CheckupNotifier.cancel(getApplication())
             scheduleCheckupReminder(repo.settings.value)
             _message.value = "Check-up saved"
         }
@@ -1601,28 +1680,97 @@ class StarReacherViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /**
+     * Starts (or re-posts) the persistent check-up nudge when one is due and not already showing
+     * for today. Returns silently with the app closed — [CheckupAlarmReceiver] is the fallback.
+     */
     private fun maybeRemindCheckup() {
         val app = getApplication<Application>()
         val s = repo.settings.value
-        val list = repo.checkups.value
+        val checkups = repo.checkups.value
+        val deferrals = repo.deferrals.value
         val now = System.currentTimeMillis()
-        if (!CheckupReminder.shouldNotify(list, s, now)) return
         if (!NotificationManagerCompat.from(app).areNotificationsEnabled()) return
-        runCatching { CheckupReminder.notify(app, list, now) }
-        viewModelScope.launch {
-            val updated = repo.settings.value.copy(checkupLastNotifiedAt = now)
-            repo.saveSettings(updated)
-            scheduleCheckupReminder(updated)
+
+        val dueDay = CheckupReminder.dueDayKey(s, checkups, deferrals, now)
+        if (dueDay != null) {
+            runCatching { CheckupReminder.notify(app, checkups, now) }
+            viewModelScope.launch {
+                val updated = repo.settings.value.copy(
+                    checkupLastNotifiedAt = now,
+                    checkupNudgeDayKey = dueDay,
+                )
+                repo.saveSettings(updated)
+                scheduleCheckupReminder(updated)
+            }
+            return
+        }
+        // If today's nudge is still active, keep it visible.
+        if (CheckupReminder.activeDay(s, checkups, deferrals, now) != null) {
+            runCatching { CheckupReminder.notify(app, checkups, now) }
         }
     }
 
-    /** Arms the system alarm so the reminder fires even when the app is closed. */
+    /**
+     * Stores the reason the user skipped today's check-up and dismisses the nudge. The reason is
+     * handed to the coach (see [CoachAdvisor] / [ProgramPlanner]) and synced with the rest.
+     */
+    fun deferCheckup(reason: String, code: String = "") {
+        val text = reason.trim()
+        val c = code.trim()
+        if (text.isEmpty() && c.isEmpty()) {
+            _message.value = "Please give a reason"
+            return
+        }
+        val now = System.currentTimeMillis()
+        val deferral = CheckupDeferral(
+            dayKey = CheckupCadence.dayKey(now),
+            code = c,
+            reason = text.take(300),
+            at = now,
+        )
+        viewModelScope.launch {
+            repo.saveDeferral(deferral)
+            val s = repo.settings.value
+            repo.saveSettings(s.copy(checkupNudgeDayKey = ""))
+            CheckupNotifier.cancel(getApplication())
+            scheduleCheckupReminder(repo.settings.value)
+            _reasonPrompt.value = false
+            _message.value = "Reason saved for your coach"
+        }
+    }
+
+    fun promptCheckupReason() {
+        _reasonPrompt.value = true
+    }
+
+    /**
+     * "Remind me tonight": hides the nudge until the snooze ends, then the alarm brings it back.
+     * The scheduler treats a snooze as handled, so nothing fires until [AppSettings.checkupSnoozeUntil].
+     */
+    fun snoozeCheckup() {
+        val now = System.currentTimeMillis()
+        viewModelScope.launch {
+            val s = repo.settings.value
+            repo.saveSettings(s.copy(checkupSnoozeUntil = CheckupCadence.eveningSnoozeUntil(now)))
+            CheckupNotifier.cancel(getApplication())
+            scheduleCheckupReminder(repo.settings.value)
+            _message.value = "Reminding you tonight"
+        }
+    }
+
+    fun dismissReasonPrompt() {
+        _reasonPrompt.value = false
+    }
+
+    /** Arms the system alarm so the nudge fires even when the app is closed. */
     private fun scheduleCheckupReminder(settings: AppSettings = repo.settings.value) {
         runCatching {
             CheckupScheduler.schedule(
                 getApplication(),
                 settings,
                 repo.checkups.value,
+                repo.deferrals.value,
             )
         }
     }
@@ -1714,6 +1862,7 @@ class StarReacherViewModel(app: Application) : AndroidViewModel(app) {
                         profile = s.profile,
                         photos = plannerPhotos,
                         userNote = userNote,
+                        deferrals = repo.deferrals.value,
                     )
                 )
                 val saved = repo.saveProgram(result.program)

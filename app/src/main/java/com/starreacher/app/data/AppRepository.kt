@@ -63,6 +63,9 @@ class AppRepository(val store: WorkoutStore) : AgentHost {
     private val _diary = MutableStateFlow<List<DiaryEntry>>(emptyList())
     val diary: StateFlow<List<DiaryEntry>> = _diary.asStateFlow()
 
+    private val _deferrals = MutableStateFlow<List<CheckupDeferral>>(emptyList())
+    val deferrals: StateFlow<List<CheckupDeferral>> = _deferrals.asStateFlow()
+
     private var selectedProgramId: String? = null
     private var lastFinishedSnapshot: WorkoutSession? = null
 
@@ -77,6 +80,7 @@ class AppRepository(val store: WorkoutStore) : AgentHost {
         refreshPhotos()
         refreshCardio()
         refreshCheckups()
+        refreshDeferrals()
         refreshWeighIns()
         refreshFoods()
         refreshDiary()
@@ -180,6 +184,21 @@ class AppRepository(val store: WorkoutStore) : AgentHost {
 
     suspend fun refreshDiary() {
         _diary.value = store.diary()
+    }
+
+    suspend fun refreshDeferrals() {
+        _deferrals.value = store.deferrals()
+    }
+
+    suspend fun saveDeferral(deferral: CheckupDeferral) {
+        store.saveDeferral(deferral)
+        refreshDeferrals()
+    }
+
+    suspend fun deleteDeferral(id: String) {
+        store.deleteDeferral(id)
+        tombstone("${SyncEngine.DEFERRALS_DIR}$id.json")
+        refreshDeferrals()
     }
 
     suspend fun saveDiaryEntry(entry: DiaryEntry) {

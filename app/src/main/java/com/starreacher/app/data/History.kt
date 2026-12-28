@@ -1,6 +1,10 @@
 package com.starreacher.app.data
 
 import kotlinx.serialization.Serializable
+import java.time.Instant
+import java.time.ZoneId
+import java.time.temporal.WeekFields
+import java.util.Locale
 
 @Serializable
 data class HistorySet(
@@ -148,6 +152,54 @@ object HistoryCalc {
             val year = date.get(java.time.temporal.WeekFields.ISO.weekBasedYear())
             val week = date.get(java.time.temporal.WeekFields.ISO.weekOfWeekBasedYear())
             return String.format(java.util.Locale.US, "%d-W%02d", year, week)
+        }
+    }
+
+    /**
+     * This-week vs last-week snapshot for the Profile review card: workouts, volume, PRs, cardio
+     * kilometres/kcal and weigh-ins, bucketed by ISO week so the two columns line up.
+     */
+    object WeeklyReview {
+        data class Snapshot(
+            val workouts: Int = 0,
+            val volumeLbs: Double = 0.0,
+            val prs: Int = 0,
+            val cardioKm: Double = 0.0,
+            val cardioKcal: Double = 0.0,
+            val weighIns: Int = 0,
+        ) {
+            val isEmpty: Boolean
+                get() = workouts == 0 && volumeLbs == 0.0 && cardioKm == 0.0 && weighIns == 0
+        }
+
+        private const val WEEK_MS = 7L * 24 * 60 * 60 * 1000
+
+        /** [weeksAgo] 0 is the current ISO week, 1 the previous one. */
+        fun snapshot(
+            history: List<HistoryEntry>,
+            cardio: List<CardioEntry>,
+            weighIns: List<WeighIn>,
+            now: Long,
+            weeksAgo: Int = 0,
+        ): Snapshot {
+            val key = weekKey(now - weeksAgo.coerceAtLeast(0) * WEEK_MS)
+            val h = history.filter { weekKey(it.finishedAt) == key }
+            val c = cardio.filter { weekKey(it.startedAt) == key }
+            return Snapshot(
+                workouts = h.size,
+                volumeLbs = h.sumOf { it.volume },
+                prs = h.sumOf { it.prCount },
+                cardioKm = c.sumOf { it.distanceKm },
+                cardioKcal = c.sumOf { it.calories },
+                weighIns = weighIns.count { weekKey(it.at) == key },
+            )
+        }
+
+        private fun weekKey(millis: Long): String {
+            val date = Instant.ofEpochMilli(millis).atZone(ZoneId.systemDefault()).toLocalDate()
+            val year = date.get(WeekFields.ISO.weekBasedYear())
+            val week = date.get(WeekFields.ISO.weekOfWeekBasedYear())
+            return String.format(Locale.US, "%d-W%02d", year, week)
         }
     }
 

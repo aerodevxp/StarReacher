@@ -5,7 +5,96 @@ import java.time.Instant
 import java.time.ZoneId
 import java.time.temporal.WeekFields
 import java.util.Locale
+import kotlin.math.cos
 import kotlin.math.roundToInt
+
+/** One recorded GPS fix on a run's route. */
+@Serializable
+data class TrackPoint(
+    val lat: Double = 0.0,
+    val lon: Double = 0.0,
+    val at: Long = 0L,
+)
+
+/** A route projected into a 0..1 square, north up, aspect preserved. */
+data class ProjectedPoint(val x: Float, val y: Float)
+
+/**
+ * Pure route helpers kept free of Android types so they can be unit-tested: appending GPS fixes
+ * (deduped and capped) and projecting them to a unit square for the in-app map. Longitude is
+ * shrunk by cos(latitude) so a route does not look stretched east-west.
+ */
+object RouteMath {
+    /** Points kept per run; older fixes are dropped once the cap is reached. */
+    const val MAX_POINTS = 2000
+
+    /** Two fixes closer than this (~1 m) count as the same spot. */
+    private const val MIN_MOVE_DEG = 0.00001
+
+    fun append(points: List<TrackPoint>, lat: Double, lon: Double, at: Long): List<TrackPoint> {
+        val last = points.lastOrNull()
+        if (last != null &&
+            kotlin.math.abs(last.lat - lat) < MIN_MOVE_DEG &&
+            kotlin.math.abs(last.lon - lon) < MIN_MOVE_DEG
+        ) {
+            return points
+        }
+        val next = points + TrackPoint(lat = lat, lon = lon, at = at)
+        return if (next.size > MAX_POINTS) next.takeLast(MAX_POINTS) else next
+    }
+
+    fun toGpx(points: List<TrackPoint>, name: String, kind: String = "Run"): String {
+        val fmt = java.time.format.DateTimeFormatter.ISO_INSTANT
+        val startedAt = points.firstOrNull { it.at > 0L }?.at ?: System.currentTimeMillis()
+        val sb = StringBuilder()
+        sb.appendLine("<?xml version=\"1.0\" encoding=\"UTF-8\"?>")
+        sb.appendLine("<gpx version=\"1.1\" creator=\"Star Reacher\" xmlns=\"http://www.topografix.com/GPX/1/1\">")
+        sb.appendLine("  <metadata><time>" + fmt.format(java.time.Instant.ofEpochMilli(startedAt)) + "</time></metadata>")
+        sb.appendLine("  <trk>")
+        sb.appendLine("    <name>" + xmlEscape(name.ifBlank { kind }) + "</name>")
+        sb.appendLine("    <type>" + xmlEscape(kind) + "</type>")
+        sb.appendLine("    <trkseg>")
+        for (p in points) {
+            sb.appendLine("      <trkpt lat=\"" + p.lat + "\" lon=\"" + p.lon + "\">")
+            if (p.at > 0L) {
+                sb.appendLine("        <time>" + fmt.format(java.time.Instant.ofEpochMilli(p.at)) + "</time>")
+            }
+            sb.appendLine("      </trkpt>")
+        }
+        sb.appendLine("    </trkseg>")
+        sb.appendLine("  </trk>")
+        sb.appendLine("</gpx>")
+        return sb.toString()
+    }
+
+    /** Escapes the XML entities a GPX name or type can contain. */
+    private fun xmlEscape(raw: String): String = raw
+        .replace("&", "&amp;")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
+        .replace("\"", "&quot;")
+
+    fun project(points: List<TrackPoint>): List<ProjectedPoint> {
+        if (points.isEmpty()) return emptyList()
+        val meanLat = points.sumOf { it.lat } / points.size
+        val lonScale = cos(Math.toRadians(meanLat)).coerceAtLeast(0.01)
+        val xs = points.map { it.lon * lonScale }
+        val ys = points.map { it.lat }
+        val minX = xs.min()
+        val maxX = xs.max()
+        val minY = ys.min()
+        val maxY = ys.max()
+        val span = maxOf(maxX - minX, maxY - minY)
+        if (span <= 1e-12) return points.map { ProjectedPoint(0.5f, 0.5f) }
+        return points.indices.map { i ->
+            ProjectedPoint(
+                x = ((xs[i] - minX) / span).toFloat(),
+                // North at the top.
+                y = ((maxY - ys[i]) / span).toFloat(),
+            )
+        }
+    }
+}
 
 /** A finished run (or walk/ride). Distance is in kilometres, calories are estimated. */
 @Serializable
@@ -18,6 +107,8 @@ data class CardioEntry(
     val calories: Double = 0.0,
     val weightKg: Double = 0.0,
     val note: String = "",
+    /** GPS fixes recorded during the run, when auto-tracking was on. */
+    val route: List<TrackPoint> = emptyList(),
 ) {
     val durationMs: Long get() = (finishedAt - startedAt).coerceAtLeast(0L)
 }
@@ -42,6 +133,8 @@ data class ActiveCardio(
     val pausedMs: Long = 0L,
     /** True when the pause came from auto-pause, so a GPS fix can resume it. */
     val autoPaused: Boolean = false,
+    /** GPS fixes recorded so far (only when [autoTrack] is on). */
+    val route: List<TrackPoint> = emptyList(),
 ) {
     val isPaused: Boolean get() = pausedAt > 0L
 

@@ -57,7 +57,7 @@ class FtpRemoteStorage(private val settings: AppSettings) : RemoteStorage {
         val out = mutableListOf<RemoteEntry>()
         enter("")
         out += entries("")
-        for (sub in listOf("workouts", "history", "photos", "cardio", "checkups", "weighins", "foods", "diary")) {
+        for (sub in listOf("workouts", "history", "photos", "cardio", "checkups", "weighins", "foods", "diary", "deferrals")) {
             client.makeDirectory(sub)
             enter(sub)
             out += entries("$sub/")

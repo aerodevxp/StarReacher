@@ -33,6 +33,10 @@ data class AppSettings(
     val checkupReminderEveryDays: Int = 30,
     val checkupReminderStartedAt: Long = 0L,
     val checkupLastNotifiedAt: Long = 0L,
+    /** Day key ("2026-12-28") of the persistent check-up nudge currently showing, blank when none. */
+    val checkupNudgeDayKey: String = "",
+    /** Epoch millis until which a "remind me tonight" snooze suppresses the nudge. */
+    val checkupSnoozeUntil: Long = 0L,
     val weighInReminderEnabled: Boolean = false,
     val weighInReminderEveryDays: Int = 7,
     val weighInReminderStartedAt: Long = 0L,

@@ -2,6 +2,8 @@ package com.starreacher.app.data
 
 import kotlinx.serialization.Serializable
 import java.text.SimpleDateFormat
+import java.time.Instant
+import java.time.ZoneId
 import java.util.Date
 import java.util.Locale
 
@@ -169,6 +171,43 @@ data class HealthBaseline(
     }
 }
 
+/** Structured reasons a check-up was skipped, so the coach can act on a recurring blocker. */
+object CheckupSkipReasons {
+    const val NO_SCALE = "no_scale"
+    const val TRAVELLING = "travelling"
+    const val INJURED = "injured"
+    const val BUSY = "busy"
+    const val OTHER = "other"
+
+    /** Codes and labels shown as chips, in the check-ups list and in the coach prompt. */
+    val OPTIONS: List<Pair<String, String>> = listOf(
+        NO_SCALE to "No scale",
+        TRAVELLING to "Travelling",
+        INJURED to "Injured / unwell",
+        BUSY to "Too busy",
+        OTHER to "Other",
+    )
+
+    fun label(code: String): String = OPTIONS.firstOrNull { it.first == code }?.second.orEmpty()
+}
+
+/** A logged reason for not doing the check-up on a reminder day. The coach reads these. */
+@Serializable
+data class CheckupDeferral(
+    val id: String = newId(),
+    val dayKey: String = "",
+    /** Structured reason code (see [CheckupSkipReasons]), or blank when only free text. */
+    val code: String = "",
+    val reason: String = "",
+    val at: Long = System.currentTimeMillis(),
+) {
+    /** One line for the check-ups list and the coach: "Travelling — visiting family". */
+    val summary: String
+        get() = listOf(CheckupSkipReasons.label(code), reason.trim())
+            .filter { it.isNotBlank() }
+            .joinToString(" — ")
+}
+
 /** When the next check-up reminder is due. */
 object CheckupCadence {
     private const val DAY_MS = 86_400_000L
@@ -208,5 +247,86 @@ object CheckupCadence {
     ): Boolean {
         val dueAt = nextDueAt(checkups, everyDays, lastNotifiedAt, startedAt) ?: return false
         return now >= dueAt && lastNotifiedAt < dueAt
+    }
+
+    /**
+     * When the next check-up has been due since: the newest check-up (or when reminders started)
+     * plus the cadence. Independent of the last nudge, so an ignored reminder stays overdue and
+     * the persistent nudge keeps coming back each day until a check-up is logged.
+     */
+    fun overdueAt(
+        checkups: List<Checkup>,
+        everyDays: Int,
+        startedAt: Long = 0L,
+    ): Long? {
+        val interval = everyDays.coerceIn(1, 365) * DAY_MS
+        val latest = checkups.maxOfOrNull { it.createdAt } ?: 0L
+        val anchor = if (latest > 0L) latest else startedAt
+        if (anchor <= 0L) return null
+        return anchor + interval
+    }
+
+    /** True once the cadence has elapsed since the newest check-up (or since reminders started). */
+    fun overdue(
+        checkups: List<Checkup>,
+        everyDays: Int,
+        now: Long,
+        startedAt: Long = 0L,
+    ): Boolean {
+        val dueAt = overdueAt(checkups, everyDays, startedAt) ?: return false
+        return now >= dueAt
+    }
+
+    /** 09:00 local time on the day after [now]; used when today is already handled. */
+    fun nextMorning(now: Long, hour: Int = 9): Long {
+        val zone = ZoneId.systemDefault()
+        val date = Instant.ofEpochMilli(now).atZone(zone).toLocalDate().plusDays(1)
+        return date.atTime(hour.coerceIn(0, 23), 0).atZone(zone).toInstant().toEpochMilli()
+    }
+
+    /** Local calendar day key ("2026-12-28"). */
+    fun dayKey(millis: Long): String =
+        SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(millis))
+
+    /** True when a check-up was logged on the same local day as [now]. */
+    fun loggedOn(checkups: List<Checkup>, now: Long): Boolean {
+        val today = dayKey(now)
+        return checkups.any { dayKey(it.createdAt) == today }
+    }
+
+    /** True when the user gave a reason for skipping the check-up today. */
+    fun deferredOn(deferrals: List<CheckupDeferral>, now: Long): Boolean {
+        val today = dayKey(now)
+        return deferrals.any { it.dayKey == today }
+    }
+
+    /**
+     * The day key of the persistent nudge that should still be showing at [now]: set when a
+     * reminder fired today and cleared once a check-up is logged, a reason is given, reminders are
+     * turned off, or the day has passed.
+     */
+    fun activeNudgeDay(
+        settings: AppSettings,
+        checkups: List<Checkup>,
+        deferrals: List<CheckupDeferral>,
+        now: Long,
+    ): String? {
+        if (!settings.checkupReminderEnabled) return null
+        if (now < settings.checkupSnoozeUntil) return null
+        val today = dayKey(now)
+        if (settings.checkupNudgeDayKey != today) return null
+        if (loggedOn(checkups, now) || deferredOn(deferrals, now)) return null
+        return today
+    }
+
+    /**
+     * "Remind me tonight": 19:00 today when that is still ahead, otherwise two hours from [now].
+     * The nudge comes back once this passes, still on the same check-up day.
+     */
+    fun eveningSnoozeUntil(now: Long): Long {
+        val zone = ZoneId.systemDefault()
+        val date = Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
+        val evening = date.atTime(19, 0).atZone(zone).toInstant().toEpochMilli()
+        return if (evening > now + 15 * 60_000L) evening else now + 2 * 60 * 60_000L
     }
 }

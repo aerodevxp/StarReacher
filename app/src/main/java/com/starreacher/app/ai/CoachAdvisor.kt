@@ -1,5 +1,6 @@
 package com.starreacher.app.ai
 
+import com.starreacher.app.data.CheckupDeferral
 import com.starreacher.app.data.CoachProfile
 import com.starreacher.app.data.HistoryCalc
 import com.starreacher.app.data.HistoryEntry
@@ -35,10 +36,11 @@ class CoachAdvisor(private val client: AiClient) {
         recent: List<HistoryEntry> = emptyList(),
         program: WorkoutProgram? = null,
         profile: CoachProfile = CoachProfile(),
+        deferrals: List<CheckupDeferral> = emptyList(),
     ): String {
         val messages = listOf(
             AiMessage(role = "system", content = SYSTEM_PROMPT),
-            AiMessage(role = "user", content = buildPrompt(last, recent, program, profile)),
+            AiMessage(role = "user", content = buildPrompt(last, recent, program, profile, deferrals)),
         )
         val reply = client.chat(messages, emptyList())
         return reply.content?.trim().orEmpty().ifBlank {
@@ -52,6 +54,7 @@ class CoachAdvisor(private val client: AiClient) {
         recent: List<HistoryEntry>,
         program: WorkoutProgram?,
         profile: CoachProfile = CoachProfile(),
+        deferrals: List<CheckupDeferral> = emptyList(),
     ): String {
         val sb = StringBuilder()
         val heading = last.dayTitle.ifBlank { "Workout" } +
@@ -119,6 +122,19 @@ class CoachAdvisor(private val client: AiClient) {
         if (!profile.isEmpty) {
             sb.appendLine()
             sb.appendLine("User profile and goals: ${profile.summary()}")
+        }
+
+        val recentDeferrals = deferrals.sortedByDescending { it.at }.take(4)
+        if (recentDeferrals.isNotEmpty()) {
+            sb.appendLine()
+            sb.appendLine("Check-ups skipped (user-stated reasons):")
+            for (d in recentDeferrals) {
+                sb.appendLine("- ${d.dayKey}: ${d.reason.take(160)}")
+            }
+            sb.appendLine(
+                "If a reason is a recurring blocker (no scale, travelling, injury), mention how to " +
+                    "work around it in the note without dwelling on it.",
+            )
         }
 
         sb.appendLine()

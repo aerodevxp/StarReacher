@@ -1,11 +1,16 @@
 package com.starreacher.app
 
+import com.starreacher.app.data.AppSettings
 import com.starreacher.app.data.CardioCalc
 import com.starreacher.app.data.Checkup
 import com.starreacher.app.data.CheckupCadence
+import com.starreacher.app.data.CheckupDeferral
 import com.starreacher.app.data.CoachProfile
 import com.starreacher.app.data.HealthCalc
+import com.starreacher.app.data.RouteMath
 import com.starreacher.app.data.TrackMath
+import com.starreacher.app.data.TrackPoint
+import com.starreacher.app.notify.CheckupReminder
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -184,5 +189,143 @@ class CheckupCadenceTest {
         assertFalse(CheckupCadence.isDue(emptyList(), 30, 0L, 20 * day, startedAt = 1 * day))
         assertTrue(CheckupCadence.isDue(emptyList(), 30, 0L, 40 * day, startedAt = 1 * day))
         assertFalse(CheckupCadence.isDue(emptyList(), 30, 35 * day, 40 * day, startedAt = 1 * day))
+    }
+}
+
+class RouteMathTest {
+    @Test
+    fun appendSkipsDuplicatesAndAppendsRealMoves() {
+        var points = RouteMath.append(emptyList(), 40.0, -74.0, 1_000L)
+        assertEquals(1, points.size)
+        // Same spot again: dropped.
+        points = RouteMath.append(points, 40.0, -74.0, 2_000L)
+        assertEquals(1, points.size)
+        // A real move is kept.
+        points = RouteMath.append(points, 40.001, -74.0, 3_000L)
+        assertEquals(2, points.size)
+        assertEquals(3_000L, points.last().at)
+    }
+
+    @Test
+    fun appendCapsTheNumberOfPoints() {
+        var points = emptyList<TrackPoint>()
+        for (i in 0 until RouteMath.MAX_POINTS + 50) {
+            points = RouteMath.append(points, 40.0 + i * 0.0001, -74.0, i.toLong())
+        }
+        assertEquals(RouteMath.MAX_POINTS, points.size)
+        // The oldest points were dropped, the newest kept.
+        assertEquals((RouteMath.MAX_POINTS + 49).toLong(), points.last().at)
+    }
+
+    @Test
+    fun projectFitsTheRouteIntoSixteenSquareWithNorthUp() {
+        // Going north: later points should have smaller y (higher on screen).
+        val points = listOf(
+            TrackPoint(lat = 40.000, lon = 0.0, at = 1),
+            TrackPoint(lat = 40.010, lon = 0.0, at = 2),
+        )
+        val projected = RouteMath.project(points)
+        assertEquals(2, projected.size)
+        assertEquals(0.0f, projected[0].x, 0.001f)
+        assertEquals(1.0f, projected[0].y, 0.001f)
+        assertEquals(0.0f, projected[1].x, 0.001f)
+        assertEquals(0.0f, projected[1].y, 0.001f)
+    }
+
+    @Test
+    fun projectShrinksLongitudeByLatitudeAndSurvivesASinglePoint() {
+        // At 60 N a degree of longitude is about half a degree of latitude.
+        val points = listOf(
+            TrackPoint(lat = 60.0, lon = 0.0, at = 1),
+            TrackPoint(lat = 60.0, lon = 0.01, at = 2),
+        )
+        val projected = RouteMath.project(points)
+        // The route is mostly east-west, so it spans the full width and ~0 height.
+        assertEquals(0.0f, projected[0].x, 0.001f)
+        assertEquals(1.0f, projected[1].x, 0.001f)
+        assertTrue(RouteMath.project(emptyList()).isEmpty())
+        val single = RouteMath.project(listOf(TrackPoint(1.0, 2.0, 3)))
+        assertEquals(0.5f, single[0].x, 0.0001f)
+        assertEquals(0.5f, single[0].y, 0.0001f)
+    }
+}
+
+class CheckupNudgeTest {
+    private val day = 86_400_000L
+    private val now = 1_700_000_000_000L
+
+    private fun settings(
+        enabled: Boolean = true,
+        everyDays: Int = 30,
+        nudgeDayKey: String = "",
+        startedAt: Long = now - 60 * day,
+    ) = AppSettings(
+        checkupReminderEnabled = enabled,
+        checkupReminderEveryDays = everyDays,
+        checkupNudgeDayKey = nudgeDayKey,
+        checkupReminderStartedAt = startedAt,
+    )
+
+    @Test
+    fun dueDayKeyOnlyFiresOncePerDayAndNotWhenHandled() {
+        val old = listOf(Checkup(createdAt = now - 60 * day))
+        val today = CheckupCadence.dayKey(now)
+
+        // Overdue and nothing handled today: due.
+        assertEquals(today, CheckupReminder.dueDayKey(settings(), old, emptyList(), now))
+        // Already fired today: no second start (the re-post keeps it alive instead).
+        assertNull(CheckupReminder.dueDayKey(settings(nudgeDayKey = today), old, emptyList(), now))
+        // Logged a check-up today: clear.
+        val logged = old + Checkup(createdAt = now)
+        assertNull(CheckupReminder.dueDayKey(settings(), logged, emptyList(), now))
+        // Gave a reason today: clear.
+        val deferred = listOf(CheckupDeferral(dayKey = today, reason = "travelling", at = now))
+        assertNull(CheckupReminder.dueDayKey(settings(), old, deferred, now))
+        // Reminders off: clear.
+        assertNull(CheckupReminder.dueDayKey(settings(enabled = false), old, emptyList(), now))
+        // Not overdue yet: clear.
+        val fresh = listOf(Checkup(createdAt = now - 5 * day))
+        assertNull(CheckupReminder.dueDayKey(settings(), fresh, emptyList(), now))
+    }
+
+    @Test
+    fun activeDayTracksTheNudgeUntilHandled() {
+        val old = listOf(Checkup(createdAt = now - 60 * day))
+        val today = CheckupCadence.dayKey(now)
+
+        // No nudge set for today.
+        assertNull(CheckupCadence.activeNudgeDay(settings(), old, emptyList(), now))
+        // Set for today: active.
+        assertEquals(today, CheckupCadence.activeNudgeDay(settings(nudgeDayKey = today), old, emptyList(), now))
+        // Set for a different day: stale, not active.
+        assertEquals(null, CheckupCadence.activeNudgeDay(settings(nudgeDayKey = "2000-01-01"), old, emptyList(), now))
+        // Logging a check-up or giving a reason clears it.
+        assertNull(
+            CheckupCadence.activeNudgeDay(
+                settings(nudgeDayKey = today),
+                old + Checkup(createdAt = now),
+                emptyList(),
+                now,
+            ),
+        )
+        assertNull(
+            CheckupCadence.activeNudgeDay(
+                settings(nudgeDayKey = today),
+                old,
+                listOf(CheckupDeferral(dayKey = today, reason = "travelling", at = now)),
+                now,
+            ),
+        )
+    }
+
+    @Test
+    fun overdueIgnoresTheLastNudgeSoIgnoringItStaysOverdue() {
+        val old = listOf(Checkup(createdAt = now - 60 * day))
+        assertTrue(CheckupCadence.overdue(old, 30, now))
+        assertFalse(CheckupCadence.overdue(listOf(Checkup(createdAt = now - 10 * day)), 30, now))
+        // No check-ups: counts from when reminders started.
+        assertTrue(CheckupCadence.overdue(emptyList(), 30, now, startedAt = now - 40 * day))
+        assertFalse(CheckupCadence.overdue(emptyList(), 30, now, startedAt = now - 5 * day))
+        assertFalse(CheckupCadence.overdue(emptyList(), 30, now, startedAt = 0L))
     }
 }

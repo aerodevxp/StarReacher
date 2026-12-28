@@ -60,6 +60,7 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.starreacher.app.data.CardioCalc
+import com.starreacher.app.data.CardioEntry
 import com.starreacher.app.data.HistoryCalc
 import com.starreacher.app.data.HealthCalc
 import com.starreacher.app.data.PhotoProcessing
@@ -205,6 +206,43 @@ fun ProfileScreen(vm: StarReacherViewModel, snackbar: SnackbarHostState) {
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
+                        }
+                    }
+                }
+            }
+
+            item(key = "review") {
+                val now = remember { System.currentTimeMillis() }
+                val cardio by vm.cardio.collectAsState()
+                val thisWeek = remember(history, cardio, weighIns, now) {
+                    HistoryCalc.WeeklyReview.snapshot(history, cardio, weighIns, now)
+                }
+                val lastWeek = remember(history, cardio, weighIns, now) {
+                    HistoryCalc.WeeklyReview.snapshot(history, cardio, weighIns, now, weeksAgo = 1)
+                }
+                if (!thisWeek.isEmpty || !lastWeek.isEmpty) {
+                    StarCard(Modifier.fillMaxWidth()) {
+                        Column(Modifier.padding(14.dp)) {
+                            Text(
+                                "This week vs last week",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            WeeklyReviewRow("Workouts", thisWeek.workouts, lastWeek.workouts)
+                            WeeklyReviewRow(
+                                "Volume",
+                                formatVolume(thisWeek.volumeLbs),
+                                formatVolume(lastWeek.volumeLbs),
+                            )
+                            WeeklyReviewRow("PRs", thisWeek.prs, lastWeek.prs)
+                            WeeklyReviewRow(
+                                "Cardio",
+                                String.format(Locale.US, "%.1f km", thisWeek.cardioKm),
+                                String.format(Locale.US, "%.1f km", lastWeek.cardioKm),
+                            )
+                            WeeklyReviewRow("Weigh-ins", thisWeek.weighIns, lastWeek.weighIns)
                         }
                     }
                 }
@@ -542,3 +580,22 @@ private fun WeighInRow(entry: WeighIn, onDelete: () -> Unit) {
 private fun formatVolume(lbs: Double): String =
     if (lbs >= 1000.0) String.format(Locale.US, "%.0fk lbs", lbs / 1000.0)
     else String.format(Locale.US, "%.0f lbs", lbs)
+
+/** One "Label: this ← last" line of the weekly review card. */
+@Composable
+private fun WeeklyReviewRow(label: String, thisWeek: Any, lastWeek: Any) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Text(
+            label,
+            style = MaterialTheme.typography.bodyMedium,
+        )
+        Text(
+            "$thisWeek  (last week: $lastWeek)",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}

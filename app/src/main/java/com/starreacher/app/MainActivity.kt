@@ -42,5 +42,7 @@ class MainActivity : ComponentActivity() {
 
     companion object {
         const val ACTION_CHECKUPS = "com.starreacher.app.action.CHECKUPS"
+        const val ACTION_CHECKUP_REASON = "com.starreacher.app.action.CHECKUP_REASON"
+        const val ACTION_CHECKUP_SNOOZE = "com.starreacher.app.action.CHECKUP_SNOOZE"
     }
 }

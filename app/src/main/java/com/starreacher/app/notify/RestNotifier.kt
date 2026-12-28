@@ -69,17 +69,20 @@ object RestNotifier {
     fun updateRest(context: Context, remainingMs: Long, session: WorkoutSession) {
         ensureChannels(context)
         val transitioning = session.phase == SessionPhase.TRANSITION
-        val title = "${if (transitioning) "Next exercise" else "Rest"} · ${clock(remainingMs)}"
         val total = session.restTotalMs.coerceAtLeast(1L)
         val progress = ((remainingMs.toFloat() / total.toFloat()) * 100f).toInt().coerceIn(0, 100)
+        // The chronometer ticks down with the screen off; no per-second updates needed.
+        val endsAt = System.currentTimeMillis() + remainingMs.coerceAtLeast(0L)
         val builder = NotificationCompat.Builder(context, CHANNEL_REST)
             .setSmallIcon(R.drawable.ic_stat_rest)
-            .setContentTitle(title)
-            .setContentText("Up next: ${nextLabel(session)}")
+            .setContentTitle(if (transitioning) "Next exercise" else "Rest")
+            .setContentText("Up next: ${nextLabel(session)} · ${clock(remainingMs)} left")
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setSilent(true)
-            .setShowWhen(false)
+            .setUsesChronometer(true)
+            .setChronometerCountDown(true)
+            .setWhen(endsAt)
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setProgress(100, progress, false)
         contentIntent(context)?.let { builder.setContentIntent(it) }

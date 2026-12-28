@@ -20,6 +20,7 @@ class WorkoutStore(val rootDir: File) {
     val weighInsDir: File = File(rootDir, "weighins")
     val foodsDir: File = File(rootDir, "foods")
     val diaryDir: File = File(rootDir, "diary")
+    val deferralsDir: File = File(rootDir, "deferrals")
     val settingsFile: File = File(rootDir, "settings.json")
     private val activeCardioFile: File = File(rootDir, "active_cardio.json")
     private val syncStateFile: File = File(rootDir, "sync_state.json")
@@ -37,6 +38,7 @@ class WorkoutStore(val rootDir: File) {
         weighInsDir.mkdirs()
         foodsDir.mkdirs()
         diaryDir.mkdirs()
+        deferralsDir.mkdirs()
     }
 
     suspend fun programs(): List<WorkoutProgram> = withContext(Dispatchers.IO) {
@@ -141,6 +143,9 @@ class WorkoutStore(val rootDir: File) {
     private companion object {
         /** How long a deletion tombstone is kept before it is given up on. */
         const val TOMBSTONE_TTL_MS = 45L * 24 * 60 * 60 * 1000
+
+        /** How many check-up deferral reasons are kept. */
+        const val MAX_DEFERRALS = 20
     }
 
     // ---- workout session + history -----------------------------------------------------
@@ -372,6 +377,47 @@ class WorkoutStore(val rootDir: File) {
     suspend fun deleteDiaryEntry(id: String) = withContext(Dispatchers.IO) {
         mutex.withLock {
             File(diaryDir, "$id.json").delete()
+            Unit
+        }
+    }
+
+    /** Check-up deferrals (reasons a check-up was skipped), newest first. */
+    suspend fun deferrals(): List<CheckupDeferral> = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            (deferralsDir.listFiles { f -> f.isFile && f.name.endsWith(".json") } ?: emptyArray())
+                .mapNotNull { file ->
+                    runCatching { AppJson.decodeFromString(CheckupDeferral.serializer(), file.readText()) }.getOrNull()
+                }
+                .sortedByDescending { it.at }
+        }
+    }
+
+    suspend fun saveDeferral(deferral: CheckupDeferral) = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            writeAtomically(
+                File(deferralsDir, "${deferral.id}.json"),
+                AppJson.encodeToString(CheckupDeferral.serializer(), deferral),
+            )
+            pruneDeferrals()
+        }
+    }
+
+    /** Keeps only the newest [MAX_DEFERRALS] reasons; they are free text and sync, so cap them. */
+    private fun pruneDeferrals() {
+        val files = deferralsDir.listFiles { f -> f.isFile && f.name.endsWith(".json") } ?: return
+        if (files.size <= MAX_DEFERRALS) return
+        val stamped = files.map { f ->
+            val at = runCatching {
+                AppJson.decodeFromString(CheckupDeferral.serializer(), f.readText()).at
+            }.getOrDefault(0L)
+            f to at
+        }.sortedByDescending { it.second }
+        for (old in stamped.drop(MAX_DEFERRALS)) old.first.delete()
+    }
+
+    suspend fun deleteDeferral(id: String) = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            File(deferralsDir, "$id.json").delete()
             Unit
         }
     }

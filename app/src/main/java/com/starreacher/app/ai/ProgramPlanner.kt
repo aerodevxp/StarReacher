@@ -1,5 +1,6 @@
 package com.starreacher.app.ai
 
+import com.starreacher.app.data.CheckupDeferral
 import com.starreacher.app.data.CoachProfile
 import com.starreacher.app.data.HistoryEntry
 import com.starreacher.app.data.ProgressDigest
@@ -25,6 +26,7 @@ data class PlanRequest(
     val profile: CoachProfile = CoachProfile(),
     val photos: List<PlannerPhoto> = emptyList(),
     val userNote: String = "",
+    val deferrals: List<CheckupDeferral> = emptyList(),
 )
 
 data class PlanResult(
@@ -90,6 +92,13 @@ class ProgramPlanner(private val client: AiClient) {
 
         sb.appendLine("User profile and goals: ${request.profile.summary()}")
         sb.appendLine()
+
+        val deferrals = request.deferrals.sortedByDescending { it.at }.take(4)
+        if (deferrals.isNotEmpty()) {
+            sb.appendLine("Check-ups skipped (user-stated reasons):")
+            for (d in deferrals) sb.appendLine("- ${d.dayKey}: ${d.reason.take(160)}")
+            sb.appendLine()
+        }
 
         if (photos.isNotEmpty()) {
             sb.appendLine(

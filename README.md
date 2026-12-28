@@ -33,6 +33,10 @@ Tap **Start** on any day in a program to run a guided session:
 - The timer is stored as `(remaining, startedAt)` and derived from the wall clock, so pausing,
   `+30s`, and killing the app mid-rest all resume with no drift. A short vibration fires when rest
   ends.
+- **Rest notification** - an ongoing "Rest" notification shows a self-ticking countdown (a
+  chronometer, so it keeps counting with the screen off without the app refreshing it every
+  second), the progress bar and what is up next. It is silent by design: the end-of-rest alert is
+  the sound/vibration the app plays itself.
 - Controls: **Add set**, **Undo set**, **Skip exercise**, **Finish workout**, **Discard workout**.
   Finishing early keeps the completed sets and records anything left as skipped.
 - The screen stays awake for the duration of the session.
@@ -120,8 +124,7 @@ Photos are managed behind the photo icon on the main screen: pick from the galle
 
 ## Cardio
 
-A run/walk/cycle/hike timer with a calorie estimate, reached from the **Cardio** card on the main
-screen.
+A run/walk/cycle/hike timer with a calorie estimate, on its own **Cardio** pane (bottom bar).
 
 - **Timer** - pick Run / Walk / Cycle / Hike, tap *Start*. The active run is persisted in
   `active_cardio.json` so the clock survives the app being killed.
@@ -138,6 +141,13 @@ screen.
   accurate than 60 m are dropped, sub-3 m jitter is ignored, and jumps faster than 20 m/s or gaps
   over 60 s re-anchor instead of adding distance. Needs the location permission; distance stays
   manual if it is denied.
+- **Route map** - the accepted fixes are saved with the run and drawn as a route in the run card
+  (and live on the active run), north up, with start and finish dots. The map is a plain Canvas
+  projection of your own points (no map tiles or network), longitude scaled by cos(latitude) so
+  the shape is not stretched east-west.
+- **GPX export** - finished runs with a route get a share icon; it writes the route as a GPX 1.1
+  file (`cache/exports/…gpx`) and opens the system share sheet, so it can be imported into Strava,
+  Komoot and friends. No route (or a single fix) means no icon.
 - **Pause / auto-pause** - *Pause* stops the clock without counting that stretch. With GPS on, a run
   that stops moving for 25 s pauses itself and resumes on the next real fix, like a running watch.
 - **Weekly totals** - a *This week* card adds up kilometres and estimated kcal for the current ISO
@@ -153,21 +163,31 @@ Body measurements every few weeks, behind the **Check-ups** card on the main scr
 
 - Fields: body weight, height, body fat %, resting HR, waist, notes - all free text. Accepts
   `180 lbs` / `82 kg`, `5'11` / `180 cm`, `17%`, `85 cm` and converts when a number is needed.
-- **Reminder** - on the **Profile** screen under *Reminders*: on/off and *Remind every N days*
-  (default 30). A notification fires when the newest check-up is older than that (or, with no
-  check-ups yet, N days after reminders were first enabled), and repeats every N days until a new
-  check-up is logged. Tapping it opens the Check-ups screen. The reminder is armed as an inexact
-  `AlarmManager` alarm, so it fires with the app closed and is re-armed after a reboot or app
-  update.
+- **Persistent reminder** - on the **Profile** screen under *Reminders*: on/off and *Remind every
+  N days* (default 30). Once the cadence has elapsed (newest check-up older than that, or N days
+  after reminders were first enabled with no check-ups yet) **every day is a check-up day**: an
+  ongoing notification stays in the shade all day, is re-posted every 30 minutes, and comes back
+  if you swipe it away. It goes away only when you log a check-up, give a reason for skipping
+  today, turn reminders off, or the local day ends — and it returns the next morning while still
+  overdue. It is driven by inexact `AlarmManager` alarms, so it works with the app closed and is
+  re-armed after a reboot or app update. Tapping it opens the Check-ups screen.
 - Saving a check-up with a weight also updates the profile body weight, so the AI coach, the
   calorie estimate and the program planner stay in step.
 - **Photo** - the check-up dialog can *Take picture* (camera, via a `FileProvider` cache path) or
   *Choose* from the gallery. It is stored as a progress photo sharing the check-up id and linked
   through `Checkup.photoId`.
-- **Progress graph** - pick Weight / Body fat % / Resting HR / Waist to plot check-ups over time,
-  with high/low value ticks on the left and the first/last dates under the baseline. A check-up
-  photo is pinned to its point; otherwise the nearest progress photo within 7 days is drawn
-  instead of the dot. Check-up rows also show BMI when both weight and height parse.
+- **Skipping with a reason** - *Skip today's check-up…* (the notification's *Give a reason*
+  action or the button on the Check-ups screen) opens a dialog with quick-pick reason chips
+  (No scale, Travelling, Injured / unwell, Too busy, Other) plus optional free-text details. The
+  structured code and text live in `deferrals/<id>.json`, are listed on the Check-ups screen, and
+  are passed to the AI coach and the program planner so it knows why check-ups were missed.
+- **Remind me tonight** - the notification's *Remind tonight* action (or the dialog button) hides
+  the nudge until 19:00 (or two hours if it is already evening), then it comes back on its own.
+  The snooze counts as handled for the day, so nothing fires in between.
+- **Weight graph** - the check-up/weigh-in series plotted as a line with high/low value ticks on
+  the left and the first/last dates under the baseline. A check-up photo is pinned to its point;
+  otherwise the nearest progress photo within 7 days is drawn instead of the dot. Check-up rows
+  also show BMI when both weight and height parse.
 
 ## Profile, weigh-ins and reminders
 
@@ -184,6 +204,8 @@ through Settings and the old photos screen:
   taken within 3 days of a weigh-in is drawn on that point, so every picture is correlated with a
   weight entry; a check-up's own photo always wins for its point.
 - **Training card** - totals, this week's count, volume and PRs from your history.
+- **Weekly review** - a *This week vs last week* card compares workouts, volume, PRs, cardio
+  kilometres and weigh-ins between the current and previous ISO week.
 - **Photos** - the progress photo list is still reachable from the Profile header.
 - **Reminders** - the shared reminder settings block (check-up, weigh-in, gym days) and the daily
   nutrition targets. Settings keeps the backup, AI and update sections only.

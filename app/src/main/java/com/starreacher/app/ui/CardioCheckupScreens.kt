@@ -10,6 +10,7 @@ import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -34,6 +35,7 @@ import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
@@ -82,6 +84,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.Image
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import com.starreacher.app.data.CheckupCadence
 import com.starreacher.app.data.ActiveCardio
 import com.starreacher.app.data.CardioCalc
 import com.starreacher.app.data.CardioEntry
@@ -95,6 +98,10 @@ import java.util.Date
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
+import androidx.compose.ui.graphics.StrokeJoin
+import com.starreacher.app.data.ProjectedPoint
+import com.starreacher.app.data.RouteMath
+import com.starreacher.app.data.TrackPoint
 
 private val CARDIO_KINDS = listOf("Run", "Walk", "Cycle", "Hike")
 private const val PHOTO_MATCH_WINDOW_MS = 7L * 24 * 60 * 60 * 1000
@@ -178,7 +185,11 @@ fun CardioScreen(vm: StarReacherViewModel, snackbar: SnackbarHostState) {
                     )
                 }
                 items(cardio, key = { it.id }) { entry ->
-                    CardioRow(entry, onDelete = { vm.deleteCardio(entry.id) })
+                    CardioRow(
+                        entry,
+                        onDelete = { vm.deleteCardio(entry.id) },
+                        onExportGpx = { vm.exportGpx(entry) },
+                    )
                 }
             } else if (active == null) {
                 item(key = "empty") {
@@ -377,6 +388,17 @@ private fun ActiveCardioCard(
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
             )
+            if (active.route.size >= 2) {
+                Spacer(Modifier.height(8.dp))
+                RouteMap(
+                    route = active.route,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(140.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)),
+                )
+            }
             Spacer(Modifier.height(10.dp))
 
             Row(
@@ -437,7 +459,37 @@ private fun EstimateCell(label: String, value: String) {
 }
 
 @Composable
-private fun CardioRow(entry: CardioEntry, onDelete: () -> Unit) {
+private fun RouteMap(route: List<TrackPoint>, modifier: Modifier = Modifier) {
+    val points = remember(route) { RouteMath.project(route) }
+    val line = MaterialTheme.colorScheme.primary
+    val marker = MaterialTheme.colorScheme.surface
+    Canvas(modifier) {
+        val n = points.size
+        if (n < 2) return@Canvas
+        val side = minOf(size.width, size.height)
+        val offX = (size.width - side) / 2f
+        val offY = (size.height - side) / 2f
+        fun px(p: ProjectedPoint) = Offset(offX + p.x * side, offY + p.y * side)
+        val path = Path()
+        points.forEachIndexed { i, p ->
+            val o = px(p)
+            if (i == 0) path.moveTo(o.x, o.y) else path.lineTo(o.x, o.y)
+        }
+        drawPath(
+            path,
+            color = line,
+            style = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
+        )
+        // Start and finish dots so loops and out-and-backs read correctly.
+        drawCircle(color = line, radius = 4.5.dp.toPx(), center = px(points.first()))
+        drawCircle(color = marker, radius = 2.5.dp.toPx(), center = px(points.first()))
+        drawCircle(color = line, radius = 5.5.dp.toPx(), center = px(points.last()))
+        drawCircle(color = marker, radius = 2.5.dp.toPx(), center = px(points.last()))
+    }
+}
+
+@Composable
+private fun CardioRow(entry: CardioEntry, onDelete: () -> Unit, onExportGpx: (() -> Unit)? = null) {
     val pace = CardioCalc.formatPace(entry.durationMs, entry.distanceKm)
     StarCard(Modifier.fillMaxWidth()) {
         Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -471,9 +523,27 @@ private fun CardioRow(entry: CardioEntry, onDelete: () -> Unit) {
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
+                if (entry.route.size >= 2) {
+                    Spacer(Modifier.height(8.dp))
+                    RouteMap(
+                        route = entry.route,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(110.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)),
+                    )
+                }
             }
-            IconButton(onClick = onDelete) {
-                Icon(Icons.Default.Delete, contentDescription = "Delete run")
+            Row {
+                if (entry.route.size >= 2 && onExportGpx != null) {
+                    IconButton(onClick = onExportGpx) {
+                        Icon(Icons.Default.Share, contentDescription = "Share GPX route")
+                    }
+                }
+                IconButton(onClick = onDelete) {
+                    Icon(Icons.Default.Delete, contentDescription = "Delete run")
+                }
             }
         }
     }
@@ -556,8 +626,10 @@ private fun ManualCardioDialog(
 @Composable
 fun CheckupsScreen(vm: StarReacherViewModel, snackbar: SnackbarHostState) {
     val checkups by vm.checkups.collectAsState()
+    val deferrals by vm.deferrals.collectAsState()
     val photos by vm.photos.collectAsState()
     val settings by vm.settings.collectAsState()
+    val todayKey = CheckupCadence.dayKey(remember { System.currentTimeMillis() })
     var editing by remember { mutableStateOf<Checkup?>(null) }
     var showNew by remember { mutableStateOf(false) }
     var metric by remember { mutableStateOf(HealthCalc.METRIC_WEIGHT) }
@@ -625,6 +697,43 @@ fun CheckupsScreen(vm: StarReacherViewModel, snackbar: SnackbarHostState) {
                     metric = metric,
                     onMetric = { metric = it },
                 )
+            }
+
+            item(key = "defer") {
+                val todayReason = deferrals.firstOrNull { it.dayKey == todayKey }
+                val pastReasons = deferrals
+                    .filter { it.dayKey != todayKey }
+                    .sortedByDescending { it.at }
+                    .take(3)
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    if (todayReason != null) {
+                        Text(
+                            "Skipped today: ${todayReason.summary}",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    } else {
+                        OutlinedButton(
+                            onClick = { vm.promptCheckupReason() },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) { Text("Skip today's check-up…") }
+                    }
+                    if (pastReasons.isNotEmpty()) {
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            "Recent reasons",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        for (d in pastReasons) {
+                            Text(
+                                "${d.dayKey} — ${d.summary}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
             }
 
             if (checkups.isEmpty()) {
