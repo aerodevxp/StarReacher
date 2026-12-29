@@ -53,6 +53,15 @@
             </intent-filter>
         </receiver>
         <receiver
+            android:name=".notify.DietAlarmReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="com.starreacher.app.action.DIET_REMINDER" />
+            </intent-filter>
+        </receiver>
+        <receiver
             android:name=".widget.StarWidgetProvider"
             android:exported="true">
             <intent-filter>

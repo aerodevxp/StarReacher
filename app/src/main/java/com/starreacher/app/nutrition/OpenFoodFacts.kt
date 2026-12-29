@@ -146,9 +146,15 @@ object OpenFoodFacts {
         val carbs100 = number(nutriments, "carbohydrates_100g") ?: 0.0
         val fat100 = number(nutriments, "fat_100g") ?: 0.0
 
-        val servingGrams = servingGrams(product)
-        val scale = (servingGrams ?: 100.0) / 100.0
-        val label = servingGrams?.let { "${formatGrams(it)} g" } ?: "100 g"
+        val (grams, ml) = servingMeasure(product)
+        // For scaling, treat ml as grams (1 ml ≈ 1 g for water-like foods).
+        val scaleQty = grams.takeIf { it > 0.0 } ?: ml.takeIf { it > 0.0 } ?: 100.0
+        val scale = scaleQty / 100.0
+        val label = when {
+            grams > 0.0 -> "${formatGrams(grams)} g"
+            ml > 0.0 -> "${formatGrams(ml)} ml"
+            else -> "100 g"
+        }
         return Food(
             name = name.take(80),
             brand = brand(product).take(60),
@@ -158,6 +164,8 @@ object OpenFoodFacts {
             proteinG = round1(protein100 * scale),
             carbsG = round1(carbs100 * scale),
             fatG = round1(fat100 * scale),
+            servingGrams = grams,
+            volumeMl = ml,
         )
     }
 
@@ -173,13 +181,16 @@ object OpenFoodFacts {
         return if (unit == "kcal") energy else energy / 4.184
     }
 
-    /** Serving size in grams when the entry has one: `serving_quantity` or a "15 g" label. */
-    private fun servingGrams(product: JsonObject): Double? {
-        number(product, "serving_quantity")?.takeIf { it > 0.0 }?.let { return it }
-        val label = text(product, "serving_size") ?: return null
-        val match = Regex("""(\d+(?:[.,]\d+)?)\s*(?:g|ml)\b""", RegexOption.IGNORE_CASE).find(label)
-            ?: return null
-        return match.groupValues[1].replace(',', '.').toDoubleOrNull()?.takeIf { it > 0.0 }
+    /** Serving size in grams and ml when the entry has one: `serving_quantity` or a "15 g" / "200 ml" label.
+     * Exactly one of the two is non-zero; both are zero when no serving is named. */
+    private fun servingMeasure(product: JsonObject): Pair<Double, Double> {
+        number(product, "serving_quantity")?.takeIf { it > 0.0 }?.let { return it to 0.0 }
+        val label = text(product, "serving_size") ?: return 0.0 to 0.0
+        val match = Regex("""(\d+(?:[.,]\d+)?)\s*(g|ml)\b""", RegexOption.IGNORE_CASE).find(label)
+            ?: return 0.0 to 0.0
+        val qty = match.groupValues[1].replace(',', '.').toDoubleOrNull()?.takeIf { it > 0.0 }
+            ?: return 0.0 to 0.0
+        return if (match.groupValues[2].equals("ml", ignoreCase = true)) 0.0 to qty else qty to 0.0
     }
 
     private fun formatGrams(grams: Double): String =

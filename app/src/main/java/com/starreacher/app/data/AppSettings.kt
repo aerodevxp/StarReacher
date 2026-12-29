@@ -50,6 +50,16 @@ data class AppSettings(
     val calorieTarget: Int = 0,
     /** Daily protein target in grams; 0 means not set. */
     val proteinTargetGrams: Int = 0,
+    /** Daily carbs target in grams; 0 means not set. */
+    val carbsTargetGrams: Int = 0,
+    /** Daily fat target in grams; 0 means not set. */
+    val fatTargetGrams: Int = 0,
+    /** One-shot evening reminder to log food if the day isn't marked logged. */
+    val dietReminderEnabled: Boolean = false,
+    /** Hour (0-23) the diet reminder fires; default 19:00. */
+    val dietReminderHour: Int = 19,
+    /** Day key of the last diet reminder post; blank means never. */
+    val dietLastNotifiedDay: String = "",
     /** Version the user dismissed the home-screen update banner for. */
     val updateDismissedVersion: String = "",
     val profile: CoachProfile = CoachProfile(),

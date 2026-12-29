@@ -80,6 +80,9 @@ Source root: `app/src/main/java/com/starreacher/app/`
   silent (`setSilent`). `CheckupCadence` holds the day-key rules (`activeNudgeDay`, `overdue`,
   `nextMorning`, `eveningSnoozeUntil`). The rest notification ticks itself via a chronometer
   (`RestNotifier.updateRest`), so the ViewModel only reposts it on content changes or every 10 s.
+  The food-log reminder is a single evening alarm (`DietScheduler`/`DietAlarmReceiver`/
+  `DietNotifier`) that `DietReminder.shouldFire` gates on the `DayLog` for today and
+  `dietLastNotifiedDay`; it stays silent once the day is marked logged and re-arms for tomorrow.
 - `widget/` — `StarWidgetProvider` draws the home-screen widget with `RemoteViews` (calories,
   latest weigh-in, next gym reminder).
 
@@ -89,7 +92,8 @@ Everything lives under `filesDir/starreacher/` so each file can sync independent
 
 - `workouts/<id>.json`, `history/<id>.json`, `photos/<id>.jpg` + `photos/<id>.json`,
   `cardio/<id>.json`, `checkups/<id>.json`, `deferrals/<id>.json`, `weighins/<id>.json`,
-  `foods/<id>.json`, `diary/<id>.json`
+  `foods/<id>.json`, `diary/<id>.json`, `daylogs/<dayKey>.json` (the id is the day key
+  `2026-12-29`, one `DayLog` per day holding the `logged` flag that gates the timeline)
 - `settings.json`, `sync_state.json`, `active_session.json`, `active_cardio.json`
 
 Rules to preserve when editing data code:

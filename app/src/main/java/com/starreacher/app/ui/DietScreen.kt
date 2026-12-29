@@ -1,8 +1,10 @@
 package com.starreacher.app.ui
 
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -10,12 +12,17 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.draw.clip
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
@@ -48,9 +55,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
+import com.starreacher.app.data.DayLog
+import com.starreacher.app.data.DiaryEntry
 import com.starreacher.app.data.DietCalc
 import com.starreacher.app.data.Food
 import com.starreacher.app.data.HealthCalc
+import com.starreacher.app.data.WeighIn
 import java.util.Locale
 
 /**
@@ -77,6 +87,9 @@ fun DietScreen(vm: StarReacherViewModel, snackbar: SnackbarHostState) {
     var addOpen by remember { mutableStateOf(false) }
     var logFor by remember { mutableStateOf<Food?>(null) }
     var targetsOpen by remember { mutableStateOf(false) }
+    var heatZoom by remember { mutableStateOf(HeatZoom.WEEK) }
+    var heatDay by remember { mutableStateOf<String?>(null) }
+    val dayLogs by vm.dayLogs.collectAsState()
 
     LaunchedEffect(Unit) { vm.clearRemoteFoods() }
     LaunchedEffect(scanPrefill) {
@@ -136,7 +149,7 @@ fun DietScreen(vm: StarReacherViewModel, snackbar: SnackbarHostState) {
         },
     ) { padding ->
         LazyColumn(
-            modifier = Modifier.fillMaxSize().padding(padding),
+            modifier = Modifier.fillMaxSize().padding(padding).imePadding(),
             contentPadding = PaddingValues(12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
@@ -170,8 +183,16 @@ fun DietScreen(vm: StarReacherViewModel, snackbar: SnackbarHostState) {
                         Spacer(Modifier.height(8.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                             MacroCell("Protein", totals.proteinG, settings.proteinTargetGrams)
-                            MacroCell("Carbs", totals.carbsG, 0)
-                            MacroCell("Fat", totals.fatG, 0)
+                            MacroCell("Carbs", totals.carbsG, settings.carbsTargetGrams)
+                            MacroCell("Fat", totals.fatG, settings.fatTargetGrams)
+                        }
+                        if (settings.proteinTargetGrams > 0 || settings.carbsTargetGrams > 0 || settings.fatTargetGrams > 0) {
+                            Spacer(Modifier.height(8.dp))
+                            MacroBar("Protein", totals.proteinG, settings.proteinTargetGrams)
+                            Spacer(Modifier.height(4.dp))
+                            MacroBar("Carbs", totals.carbsG, settings.carbsTargetGrams)
+                            Spacer(Modifier.height(4.dp))
+                            MacroBar("Fat", totals.fatG, settings.fatTargetGrams)
                         }
                         Spacer(Modifier.height(10.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -237,6 +258,47 @@ fun DietScreen(vm: StarReacherViewModel, snackbar: SnackbarHostState) {
                         }
                     }
                 }
+            }
+
+            item(key = "mark-logged") {
+                val todayKey = DietCalc.todayKey()
+                val logged = dayLogs.any { it.dayKey == todayKey && it.logged }
+                StarCard(Modifier.fillMaxWidth()) {
+                    Row(
+                        Modifier.padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                if (logged) "Today is marked logged" else "Today isn't marked logged yet",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Text(
+                                if (logged) "Counts toward your timeline. Tap to undo."
+                                else "Mark it logged when you're done so it counts toward your timeline.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        TextButton(onClick = {
+                            if (logged) vm.unmarkDayLogged(todayKey) else vm.markDayLogged(todayKey)
+                        }) {
+                            Text(if (logged) "Unmark" else "Mark logged")
+                        }
+                    }
+                }
+            }
+
+            item(key = "heatmap") {
+                HeatmapCard(
+                    diary = diary,
+                    target = settings.calorieTarget,
+                    dayLogs = dayLogs,
+                    zoom = heatZoom,
+                    onZoomChange = { heatZoom = it },
+                    onPickDay = { heatDay = it },
+                )
             }
 
             item(key = "library-head") {
@@ -337,7 +399,23 @@ fun DietScreen(vm: StarReacherViewModel, snackbar: SnackbarHostState) {
     val logging = logFor
     if (logging != null) {
         var servings by remember(logging.id) { mutableStateOf("1") }
-        val value = DietCalc.parseNumber(servings)
+        var grams by remember(logging.id) {
+            mutableStateOf(
+                if (logging.servingGrams > 0.0)
+                    String.format(Locale.US, "%.0f", logging.servingGrams)
+                else "",
+            )
+        }
+        val hasGrams = logging.servingGrams > 0.0
+        val hasVolume = logging.volumeMl > 0.0
+        val servingsValue = DietCalc.parseNumber(servings)
+        val gramsValue = DietCalc.parseNumber(grams)
+        val effectiveServings = when {
+            hasGrams && gramsValue != null && gramsValue > 0.0 ->
+                DietCalc.gramsToServings(logging, gramsValue)
+            servingsValue != null && servingsValue > 0.0 -> servingsValue
+            else -> 0.0
+        }
         AlertDialog(
             onDismissRequest = { logFor = null },
             title = { Text(logging.name.ifBlank { "Food" }) },
@@ -352,19 +430,50 @@ fun DietScreen(vm: StarReacherViewModel, snackbar: SnackbarHostState) {
                     Spacer(Modifier.height(8.dp))
                     OutlinedTextField(
                         value = servings,
-                        onValueChange = { servings = it },
+                        onValueChange = {
+                            servings = it
+                            val s = DietCalc.parseNumber(it) ?: 0.0
+                            grams = if (hasGrams && s > 0.0)
+                                String.format(Locale.US, "%.0f", DietCalc.servingsToGrams(logging, s))
+                            else ""
+                        },
                         label = { Text("Servings") },
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         modifier = Modifier.fillMaxWidth(),
                     )
+                    if (hasGrams) {
+                        Spacer(Modifier.height(8.dp))
+                        OutlinedTextField(
+                            value = grams,
+                            onValueChange = {
+                                grams = it
+                                val g = DietCalc.parseNumber(it) ?: 0.0
+                                servings = if (g > 0.0)
+                                    String.format(Locale.US, "%.2f", DietCalc.gramsToServings(logging, g))
+                                else ""
+                            },
+                            label = { Text("Grams") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                    if (hasVolume) {
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            String.format(Locale.US, "Volume: %.0f ml", logging.volumeMl),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                 }
             },
             confirmButton = {
                 TextButton(
-                    enabled = value != null && value > 0.0,
+                    enabled = effectiveServings > 0.0,
                     onClick = {
-                        vm.logFood(logging, value ?: 1.0)
+                        vm.logFood(logging, effectiveServings)
                         logFor = null
                     },
                 ) { Text("Log") }
@@ -393,11 +502,17 @@ fun DietScreen(vm: StarReacherViewModel, snackbar: SnackbarHostState) {
         var protein by remember(settings.proteinTargetGrams) {
             mutableStateOf(settings.proteinTargetGrams.toString())
         }
+        var carbs by remember(settings.carbsTargetGrams) {
+            mutableStateOf(settings.carbsTargetGrams.toString())
+        }
+        var fat by remember(settings.fatTargetGrams) {
+            mutableStateOf(settings.fatTargetGrams.toString())
+        }
         AlertDialog(
             onDismissRequest = { targetsOpen = false },
             title = { Text("Daily targets") },
             text = {
-                Column {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
                     OutlinedTextField(
                         value = kcal,
                         onValueChange = { kcal = it.filter { c -> c.isDigit() }.take(5) },
@@ -415,15 +530,103 @@ fun DietScreen(vm: StarReacherViewModel, snackbar: SnackbarHostState) {
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                         modifier = Modifier.fillMaxWidth(),
                     )
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = carbs,
+                        onValueChange = { carbs = it.filter { c -> c.isDigit() }.take(4) },
+                        label = { Text("Carbs (g)") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = fat,
+                        onValueChange = { fat = it.filter { c -> c.isDigit() }.take(4) },
+                        label = { Text("Fat (g)") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
                 }
             },
             confirmButton = {
                 TextButton(onClick = {
-                    vm.saveTargets(kcal.toIntOrNull() ?: 0, protein.toIntOrNull() ?: 0)
+                    vm.saveTargets(
+                        kcal.toIntOrNull() ?: 0,
+                        protein.toIntOrNull() ?: 0,
+                        carbs.toIntOrNull() ?: 0,
+                        fat.toIntOrNull() ?: 0,
+                    )
                     targetsOpen = false
                 }) { Text("Save") }
             },
             dismissButton = { TextButton(onClick = { targetsOpen = false }) { Text("Cancel") } },
+        )
+    }
+
+    val picked = heatDay
+    if (picked != null) {
+        val dayEntries = diary.filter { DietCalc.dayKey(it.at) == picked }
+        val kcal = dayEntries.sumOf { it.kcal }
+        val protein = dayEntries.sumOf { it.proteinG }
+        val logged = dayLogs.any { it.dayKey == picked && it.logged }
+        val dayMillis = remember(picked) {
+            runCatching {
+                java.text.SimpleDateFormat("yyyy-MM-dd", Locale.US).parse(picked)?.time
+            }.getOrNull()
+        }
+        val nearestWeight = dayMillis?.let { ms ->
+            weighIns.minByOrNull { Math.abs(it.at - ms) }
+                ?.takeIf { Math.abs(it.at - ms) <= 3L * 86_400_000L }
+                ?.weight
+        }
+        AlertDialog(
+            onDismissRequest = { heatDay = null },
+            title = { Text(picked) },
+            text = {
+                Column {
+                    Text(
+                        String.format(Locale.US, "%.0f kcal", kcal),
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        String.format(
+                            Locale.US,
+                            "Protein %.0f g · %d entr%s",
+                            protein,
+                            dayEntries.size,
+                            if (dayEntries.size == 1) "y" else "ies",
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    if (!nearestWeight.isNullOrBlank()) {
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            "Weight: $nearestWeight",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        if (logged) "Marked logged — counts toward your timeline."
+                        else "Not marked logged — skipped in your timeline.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    TextButton(onClick = {
+                        if (logged) vm.unmarkDayLogged(picked) else vm.markDayLogged(picked)
+                    }) {
+                        Text(if (logged) "Unmark this day" else "Mark this day logged")
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { heatDay = null }) { Text("Close") } },
         )
     }
 }
@@ -446,6 +649,29 @@ private fun MacroCell(label: String, grams: Double, target: Int) {
 }
 
 @Composable
+private fun MacroBar(label: String, grams: Double, target: Int) {
+    if (target <= 0) return
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(
+            label,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.width(48.dp),
+        )
+        LinearProgressIndicator(
+            progress = { (grams / target.toDouble()).toFloat().coerceIn(0f, 1f) },
+            modifier = Modifier.weight(1f).height(6.dp),
+        )
+        Text(
+            String.format(Locale.US, "%.0f/%d", grams, target),
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.width(56.dp),
+        )
+    }
+}
+
+@Composable
 private fun FoodDialog(
     initialBarcode: String,
     onDismiss: () -> Unit,
@@ -459,7 +685,9 @@ private fun FoodDialog(
     var protein by remember { mutableStateOf("") }
     var carbs by remember { mutableStateOf("") }
     var fat by remember { mutableStateOf("") }
-    val ready = name.isNotBlank() && (DietCalc.parseNumber(kcal) ?: 0.0) > 0.0
+    val servingMeasure = remember(serving) { DietCalc.parseServing(serving.trim()) }
+    val hasMeasure = servingMeasure.first > 0.0 || servingMeasure.second > 0.0
+    val ready = name.isNotBlank() && hasMeasure && (DietCalc.parseNumber(kcal) ?: 0.0) > 0.0
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -485,9 +713,18 @@ private fun FoodDialog(
                     OutlinedTextField(
                         value = serving,
                         onValueChange = { serving = it },
-                        label = { Text("Serving") },
+                        label = { Text("Serving (g or ml)") },
                         singleLine = true,
                         modifier = Modifier.weight(1f),
+                        isError = serving.isNotBlank() && !hasMeasure,
+                    )
+                }
+                if (serving.isNotBlank() && !hasMeasure) {
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        "Enter a weight (e.g. 100 g) or volume (e.g. 250 ml) so servings can convert to grams.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
                     )
                 }
                 Spacer(Modifier.height(8.dp))
@@ -550,6 +787,8 @@ private fun FoodDialog(
                             proteinG = DietCalc.parseNumber(protein) ?: 0.0,
                             carbsG = DietCalc.parseNumber(carbs) ?: 0.0,
                             fatG = DietCalc.parseNumber(fat) ?: 0.0,
+                            servingGrams = servingMeasure.first,
+                            volumeMl = servingMeasure.second,
                         ),
                     )
                 },
@@ -605,6 +844,96 @@ private fun FoodRow(
                     color = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.padding(start = 8.dp),
                 )
+            }
+        }
+    }
+}
+
+private enum class HeatZoom(val label: String) {
+    WEEK("Week"),
+    MONTH("Month"),
+    YEAR("Year"),
+}
+
+private fun heatColor(bucket: Int, logged: Boolean): Color = when {
+    !logged -> Color.White.copy(alpha = 0.06f)
+    bucket == 1 -> Color(0xFF2E7D32)
+    bucket == 2 -> Color(0xFF1B5E20)
+    bucket == 3 -> Color(0xFFE65100)
+    bucket == 4 -> Color(0xFFBF360C)
+    else -> Color.White.copy(alpha = 0.22f)
+}
+
+@Composable
+private fun HeatmapCard(
+    diary: List<DiaryEntry>,
+    target: Int,
+    dayLogs: List<DayLog>,
+    zoom: HeatZoom,
+    onZoomChange: (HeatZoom) -> Unit,
+    onPickDay: (String) -> Unit,
+) {
+    val now = remember { System.currentTimeMillis() }
+    val keys = remember(zoom) {
+        when (zoom) {
+            HeatZoom.WEEK -> DietCalc.weekKeys(now)
+            HeatZoom.MONTH -> DietCalc.monthKeys(now)
+            HeatZoom.YEAR -> DietCalc.yearKeys(now)
+        }
+    }
+    val deltas = remember(diary, target) { DietCalc.calorieDeltas(diary, target) }
+    val loggedDays = remember(dayLogs) {
+        dayLogs.filter { it.logged }.map { it.dayKey }.toSet()
+    }
+    val columns = if (zoom == HeatZoom.YEAR) 31 else 7
+    val cellSize = when (zoom) {
+        HeatZoom.WEEK -> 22.dp
+        HeatZoom.MONTH -> 18.dp
+        HeatZoom.YEAR -> 8.dp
+    }
+    val gap = if (zoom == HeatZoom.YEAR) 2.dp else 4.dp
+
+    StarCard(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(16.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "Timeline",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.weight(1f),
+                )
+                HeatZoom.entries.forEach { z ->
+                    TextButton(onClick = { onZoomChange(z) }) {
+                        Text(
+                            z.label,
+                            fontWeight = if (z == zoom) FontWeight.Bold else FontWeight.Normal,
+                        )
+                    }
+                }
+            }
+            Text(
+                "Green = under target, orange = over. Only days marked logged are counted.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(10.dp))
+            Column(verticalArrangement = Arrangement.spacedBy(gap)) {
+                for (row in keys.chunked(columns)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
+                        for (key in row) {
+                            val logged = key in loggedDays
+                            val bucket = if (logged) DietCalc.heatBucket(deltas[key]) else 0
+                            Box(
+                                Modifier
+                                    .size(cellSize)
+                                    .clip(RoundedCornerShape(3.dp))
+                                    .background(heatColor(bucket, logged))
+                                    .clickable { onPickDay(key) },
+                            )
+                        }
+                    }
+                }
             }
         }
     }

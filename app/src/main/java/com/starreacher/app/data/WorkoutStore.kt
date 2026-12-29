@@ -21,6 +21,7 @@ class WorkoutStore(val rootDir: File) {
     val foodsDir: File = File(rootDir, "foods")
     val diaryDir: File = File(rootDir, "diary")
     val deferralsDir: File = File(rootDir, "deferrals")
+    val dayLogsDir: File = File(rootDir, "daylogs")
     val settingsFile: File = File(rootDir, "settings.json")
     private val activeCardioFile: File = File(rootDir, "active_cardio.json")
     private val syncStateFile: File = File(rootDir, "sync_state.json")
@@ -39,6 +40,7 @@ class WorkoutStore(val rootDir: File) {
         foodsDir.mkdirs()
         diaryDir.mkdirs()
         deferralsDir.mkdirs()
+        dayLogsDir.mkdirs()
     }
 
     suspend fun programs(): List<WorkoutProgram> = withContext(Dispatchers.IO) {
@@ -377,6 +379,31 @@ class WorkoutStore(val rootDir: File) {
     suspend fun deleteDiaryEntry(id: String) = withContext(Dispatchers.IO) {
         mutex.withLock {
             File(diaryDir, "$id.json").delete()
+            Unit
+        }
+    }
+
+    /** Per-day logged flags, newest day first. */
+    suspend fun dayLogs(): List<DayLog> = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            (dayLogsDir.listFiles { f -> f.isFile && f.name.endsWith(".json") } ?: emptyArray())
+                .mapNotNull { file ->
+                    runCatching { AppJson.decodeFromString(DayLog.serializer(), file.readText()) }.getOrNull()
+                }
+                .sortedByDescending { it.dayKey.ifBlank { it.id } }
+        }
+    }
+
+    suspend fun saveDayLog(log: DayLog) = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            val key = log.dayKey.ifBlank { log.id }
+            writeAtomically(File(dayLogsDir, "$key.json"), AppJson.encodeToString(DayLog.serializer(), log))
+        }
+    }
+
+    suspend fun deleteDayLog(id: String) = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            File(dayLogsDir, "$id.json").delete()
             Unit
         }
     }

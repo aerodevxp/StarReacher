@@ -1630,6 +1630,24 @@ fun ReminderSettingsSection(settings: AppSettings, onChange: (AppSettings) -> Un
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+        Spacer(Modifier.height(8.dp))
+        SwitchRow("Log-food reminder", settings.dietReminderEnabled) {
+            onChange(settings.copy(dietReminderEnabled = it))
+        }
+        OutlinedTextField(
+            value = settings.dietReminderHour.toString(),
+            onValueChange = { onChange(settings.copy(dietReminderHour = (it.toIntOrNull() ?: settings.dietReminderHour).coerceIn(0, 23))) },
+            label = { Text("Reminder hour (0-23)") },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Spacer(Modifier.height(4.dp))
+        Text(
+            "Fires once at the chosen hour if the day isn't marked logged. Silent when you've marked it.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
         Spacer(Modifier.height(10.dp))
         Text("Nutrition targets", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
         Spacer(Modifier.height(4.dp))
@@ -1646,6 +1664,25 @@ fun ReminderSettingsSection(settings: AppSettings, onChange: (AppSettings) -> Un
                 value = settings.proteinTargetGrams.toString(),
                 onValueChange = { onChange(settings.copy(proteinTargetGrams = it.toIntOrNull() ?: settings.proteinTargetGrams)) },
                 label = { Text("Protein g") },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                modifier = Modifier.weight(1f),
+            )
+        }
+        Spacer(Modifier.height(8.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedTextField(
+                value = settings.carbsTargetGrams.toString(),
+                onValueChange = { onChange(settings.copy(carbsTargetGrams = it.toIntOrNull() ?: settings.carbsTargetGrams)) },
+                label = { Text("Carbs g") },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                modifier = Modifier.weight(1f),
+            )
+            OutlinedTextField(
+                value = settings.fatTargetGrams.toString(),
+                onValueChange = { onChange(settings.copy(fatTargetGrams = it.toIntOrNull() ?: settings.fatTargetGrams)) },
+                label = { Text("Fat g") },
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                 modifier = Modifier.weight(1f),

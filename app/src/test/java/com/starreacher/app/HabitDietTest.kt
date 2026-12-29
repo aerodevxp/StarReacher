@@ -3,7 +3,9 @@ package com.starreacher.app
 import com.starreacher.app.data.ActiveCardio
 import com.starreacher.app.data.CardioCalc
 import com.starreacher.app.data.CardioEntry
+import com.starreacher.app.data.AppSettings
 import com.starreacher.app.data.Checkup
+import com.starreacher.app.data.DayLog
 import com.starreacher.app.data.DiaryEntry
 import com.starreacher.app.data.DietCalc
 import com.starreacher.app.data.HistoryCalc
@@ -13,6 +15,7 @@ import com.starreacher.app.data.Food
 import com.starreacher.app.data.ProgressPhoto
 import com.starreacher.app.data.WeighIn
 import com.starreacher.app.data.WeighInSeries
+import com.starreacher.app.notify.DietReminder
 import com.starreacher.app.notify.HabitCadence
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -170,6 +173,149 @@ class DietCalcTest {
         assertEquals(250.0, DietCalc.parseNumber("250")!!, 0.001)
         assertNull(DietCalc.parseNumber(""))
         assertNull(DietCalc.parseNumber("n/a"))
+    }
+
+    @Test
+    fun parseServingSplitsWeightFromVolume() {
+        assertEquals(100.0 to 0.0, DietCalc.parseServing("100 g"))
+        assertEquals(0.0 to 250.0, DietCalc.parseServing("250ml"))
+        assertEquals(15.5 to 0.0, DietCalc.parseServing("15,5 g"))
+        assertEquals(0.0 to 0.0, DietCalc.parseServing("1 serving"))
+        assertEquals(0.0 to 0.0, DietCalc.parseServing(""))
+    }
+
+    @Test
+    fun hasServingMeasureBlocksUnitLessLabels() {
+        assertTrue(DietCalc.hasServingMeasure("100 g"))
+        assertTrue(DietCalc.hasServingMeasure("200 ml"))
+        assertFalse(DietCalc.hasServingMeasure("1 serving"))
+        assertFalse(DietCalc.hasServingMeasure("1 bar"))
+    }
+
+    @Test
+    fun servingsAndGramsConvertThroughTheServingWeight() {
+        val food = Food(name = "Oats", servingLabel = "40 g", servingGrams = 40.0)
+        assertEquals(80.0, DietCalc.servingsToGrams(food, 2.0), 0.001)
+        assertEquals(1.5, DietCalc.gramsToServings(food, 60.0), 0.001)
+        assertEquals(0.0, DietCalc.servingsToGrams(food, 0.0), 0.001)
+        // No serving weight: conversion is disabled rather than dividing by zero.
+        val bare = Food(name = "Mystery", servingGrams = 0.0)
+        assertEquals(0.0, DietCalc.servingsToGrams(bare, 2.0), 0.001)
+        assertEquals(0.0, DietCalc.gramsToServings(bare, 60.0), 0.001)
+    }
+
+    @Test
+    fun scaleByGramsMapsGramsOntoServings() {
+        val food = Food(name = "Oats", kcal = 150.0, servingGrams = 40.0)
+        val entry = DietCalc.scaleByGrams(food, 80.0)
+        assertEquals(2.0, entry.servings, 0.001)
+        assertEquals(300.0, entry.kcal, 0.01)
+        assertEquals(40.0, entry.servingGrams, 0.001)
+    }
+
+    @Test
+    fun scaleSnapshotsTheServingMeasure() {
+        val food = Food(
+            name = "Cola",
+            kcal = 42.0,
+            servingLabel = "330 ml",
+            volumeMl = 330.0,
+        )
+        val entry = DietCalc.scale(food, 1.0)
+        assertEquals("330 ml", entry.servingLabel)
+        assertEquals(330.0, entry.volumeMl, 0.001)
+        assertEquals(0.0, entry.servingGrams, 0.001)
+    }
+
+    @Test
+    fun calorieDeltasSubtractTheTargetPerDay() {
+        val now = System.currentTimeMillis()
+        val diary = listOf(
+            DiaryEntry(at = now, kcal = 1800.0),
+            DiaryEntry(at = now - day, kcal = 2500.0),
+        )
+        val deltas = DietCalc.calorieDeltas(diary, 2000)
+        assertEquals(-200.0, deltas[DietCalc.dayKey(now)]!!, 0.01)
+        assertEquals(500.0, deltas[DietCalc.dayKey(now - day)]!!, 0.01)
+    }
+
+    @Test
+    fun heatBucketClassifiesDeficitAndSurplus() {
+        assertEquals(0, DietCalc.heatBucket(null))
+        assertEquals(0, DietCalc.heatBucket(0.0))
+        assertEquals(1, DietCalc.heatBucket(-200.0))
+        assertEquals(2, DietCalc.heatBucket(-700.0))
+        assertEquals(3, DietCalc.heatBucket(200.0))
+        assertEquals(4, DietCalc.heatBucket(700.0))
+    }
+
+    @Test
+    fun weekMonthAndYearKeysCoverTheirRanges() {
+        val cal = Calendar.getInstance().apply {
+            set(Calendar.YEAR, 2026)
+            set(Calendar.MONTH, Calendar.FEBRUARY)
+            set(Calendar.DAY_OF_MONTH, 15)
+            set(Calendar.HOUR_OF_DAY, 12)
+            set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }
+        val mid = cal.timeInMillis
+        assertEquals(7, DietCalc.weekKeys(mid).size)
+        assertEquals(28, DietCalc.monthKeys(mid).size)
+        assertEquals(365, DietCalc.yearKeys(mid).size)
+        assertTrue(DietCalc.monthKeys(mid).contains("2026-02-15"))
+        assertEquals("2026-03-01", DietCalc.dayKeyPlus(mid, 14))
+    }
+}
+
+class DietReminderTest {
+    private val day = 86_400_000L
+
+    @Test
+    fun firesWhenEnabledAndNotLoggedToday() {
+        val s = AppSettings(dietReminderEnabled = true)
+        val now = System.currentTimeMillis()
+        assertTrue(DietReminder.shouldFire(s, emptyList(), now))
+        assertTrue(
+            DietReminder.shouldFire(
+                s,
+                listOf(DayLog(dayKey = DietCalc.dayKey(now), logged = false)),
+                now,
+            ),
+        )
+    }
+
+    @Test
+    fun staysSilentWhenDisabledLoggedOrAlreadyNotifiedToday() {
+        val now = System.currentTimeMillis()
+        val today = DietCalc.dayKey(now)
+        val off = AppSettings(dietReminderEnabled = false)
+        assertFalse(DietReminder.shouldFire(off, emptyList(), now))
+
+        val on = AppSettings(dietReminderEnabled = true)
+        assertFalse(
+            DietReminder.shouldFire(
+                on,
+                listOf(DayLog(dayKey = today, logged = true)),
+                now,
+            ),
+        )
+        assertFalse(DietReminder.shouldFire(on.copy(dietLastNotifiedDay = today), emptyList(), now))
+    }
+
+    @Test
+    fun aLoggedYesterdayDoesNotSilenceToday() {
+        val s = AppSettings(dietReminderEnabled = true)
+        val now = System.currentTimeMillis()
+        val yesterday = DietCalc.dayKey(now - day)
+        assertTrue(
+            DietReminder.shouldFire(
+                s,
+                listOf(DayLog(dayKey = yesterday, logged = true)),
+                now,
+            ),
+        )
     }
 }
 

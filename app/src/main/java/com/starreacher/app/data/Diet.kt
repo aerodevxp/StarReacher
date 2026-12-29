@@ -1,6 +1,7 @@
 package com.starreacher.app.data
 
 import kotlinx.serialization.Serializable
+import java.util.Calendar
 import java.util.Locale
 
 /**
@@ -18,6 +19,10 @@ data class Food(
     val proteinG: Double = 0.0,
     val carbsG: Double = 0.0,
     val fatG: Double = 0.0,
+    /** Gram weight of one serving (0 when unknown, disabling grams input). */
+    val servingGrams: Double = 0.0,
+    /** Volume in ml when known (read-only display; not used for scaling). */
+    val volumeMl: Double = 0.0,
     val createdAt: Long = System.currentTimeMillis(),
 )
 
@@ -34,6 +39,11 @@ data class DiaryEntry(
     val proteinG: Double = 0.0,
     val carbsG: Double = 0.0,
     val fatG: Double = 0.0,
+    /** Snapshotted from the Food at log time so the food can be reconstructed (with a real
+     *  serving measure) even after the library copy is deleted. Defaults cover old entries. */
+    val servingLabel: String = "",
+    val servingGrams: Double = 0.0,
+    val volumeMl: Double = 0.0,
 )
 
 /** Totals for a day of diary entries. */
@@ -45,13 +55,24 @@ data class DayTotals(
     val entries: Int = 0,
 )
 
+/** Per-day nutrition gate. When [logged] is true the day counts toward the weight timeline;
+ * unlogged days are skipped so streaks reflect only days the user actually tracked food. */
+@Serializable
+data class DayLog(
+    val id: String = DietCalc.todayKey(),
+    val dayKey: String = "",
+    val logged: Boolean = false,
+    val at: Long = System.currentTimeMillis(),
+)
+
 object DietCalc {
     private val numberPattern = Regex("""(\d+(?:[.,]\d+)?)""")
 
     fun parseNumber(raw: String): Double? =
         numberPattern.find(raw.trim())?.groupValues?.get(1)?.replace(',', '.')?.toDoubleOrNull()
 
-    /** Scales a food's per-serving values by [servings]. */
+    /** Scales a food's per-serving values by [servings]. Snapshots the serving label/grams/ml
+     *  so the food can be reconstructed from the diary even after the library copy is deleted. */
     fun scale(food: Food, servings: Double): DiaryEntry {
         val s = servings.coerceAtLeast(0.0)
         return DiaryEntry(
@@ -62,6 +83,9 @@ object DietCalc {
             proteinG = food.proteinG * s,
             carbsG = food.carbsG * s,
             fatG = food.fatG * s,
+            servingLabel = food.servingLabel,
+            servingGrams = food.servingGrams,
+            volumeMl = food.volumeMl,
         )
     }
 
@@ -102,11 +126,13 @@ object DietCalc {
         return Food(
             id = entry.foodId.ifBlank { "diary-" + entry.id },
             name = entry.name,
-            servingLabel = "1 serving",
+            servingLabel = entry.servingLabel.ifBlank { "1 serving" },
             kcal = entry.kcal / s,
             proteinG = entry.proteinG / s,
             carbsG = entry.carbsG / s,
             fatG = entry.fatG / s,
+            servingGrams = entry.servingGrams,
+            volumeMl = entry.volumeMl,
         )
     }
 
@@ -145,5 +171,176 @@ object DietCalc {
         val goalW = profileGoalWeightKg?.takeIf { it > 20.0 }
         val shaped = if (goalW != null && goalW < w && shift == 0.0) target * 0.85 else target
         return shaped.coerceIn(1200.0, 5000.0).toInt()
+    }
+
+    /** Parses a serving label like "100 g", "200 ml", "1.5 oz" into (grams, ml).
+     * Exactly one of the two is non-zero; both are zero when no weight/volume is recognized,
+     * which is what blocks saving a food with a unit-less label like "1 serving". */
+    fun parseServing(label: String): Pair<Double, Double> {
+        val match = Regex("""(\d+(?:[.,]\d+)?)\s*(g|ml)\b""", RegexOption.IGNORE_CASE).find(label)
+            ?: return 0.0 to 0.0
+        val qty = match.groupValues[1].replace(',', '.').toDoubleOrNull()?.takeIf { it > 0.0 }
+            ?: return 0.0 to 0.0
+        return if (match.groupValues[2].equals("ml", ignoreCase = true)) 0.0 to qty else qty to 0.0
+    }
+
+    /** True when [label] names a concrete weight or volume ("100 g", "200 ml"), false for
+     *  unit-less labels like "1 serving" or "1 bar". Foods must have one so servings↔grams
+     *  conversion works. */
+    fun hasServingMeasure(label: String): Boolean = parseServing(label).let { it.first > 0.0 || it.second > 0.0 }
+
+    /** Grams for a given servings count, when the food has a known serving weight. */
+    fun servingsToGrams(food: Food, servings: Double): Double {
+        if (food.servingGrams <= 0.0) return 0.0
+        return (servings.coerceAtLeast(0.0) * food.servingGrams)
+    }
+
+    /** Servings for a given gram weight, when the food has a known serving weight. */
+    fun gramsToServings(food: Food, grams: Double): Double {
+        if (food.servingGrams <= 0.0) return 0.0
+        return (grams.coerceAtLeast(0.0) / food.servingGrams)
+    }
+
+    /** Scales a food by a gram weight, falling back to [scale] when no serving weight is known. */
+    fun scaleByGrams(food: Food, grams: Double): DiaryEntry {
+        if (food.servingGrams <= 0.0) return scale(food, 1.0)
+        val s = gramsToServings(food, grams)
+        return scale(food, s)
+    }
+
+    /** Today's key in the device's default time zone. */
+    fun todayKey(): String = dayKey(System.currentTimeMillis())
+
+    /** Returns the day key for [millis] offset by [days] days. */
+    fun dayKeyPlus(millis: Long, days: Int): String {
+        val c = Calendar.getInstance()
+        c.timeInMillis = millis
+        c.add(Calendar.DAY_OF_YEAR, days)
+        return dayKey(c.timeInMillis)
+    }
+
+    /** Range of day keys, inclusive, oldest first. */
+    fun dayKeyRange(startMillis: Long, endMillis: Long): List<String> {
+        val out = ArrayList<String>()
+        val c = Calendar.getInstance()
+        c.timeInMillis = minOf(startMillis, endMillis)
+        c.set(Calendar.HOUR_OF_DAY, 0)
+        c.set(Calendar.MINUTE, 0)
+        c.set(Calendar.SECOND, 0)
+        c.set(Calendar.MILLISECOND, 0)
+        val end = maxOf(startMillis, endMillis)
+        while (c.timeInMillis <= end) {
+            out += dayKey(c.timeInMillis)
+            c.add(Calendar.DAY_OF_YEAR, 1)
+        }
+        return out
+    }
+
+    /** First millisecond of the day containing [millis]. */
+    fun startOfDay(millis: Long): Long {
+        val c = Calendar.getInstance()
+        c.timeInMillis = millis
+        c.set(Calendar.HOUR_OF_DAY, 0)
+        c.set(Calendar.MINUTE, 0)
+        c.set(Calendar.SECOND, 0)
+        c.set(Calendar.MILLISECOND, 0)
+        return c.timeInMillis
+    }
+
+    /** First millisecond of the week (Monday) containing [millis]. */
+    fun startOfWeek(millis: Long): Long {
+        val c = Calendar.getInstance()
+        c.timeInMillis = millis
+        c.set(Calendar.HOUR_OF_DAY, 0)
+        c.set(Calendar.MINUTE, 0)
+        c.set(Calendar.SECOND, 0)
+        c.set(Calendar.MILLISECOND, 0)
+        val dow = c.get(Calendar.DAY_OF_WEEK)
+        // Calendar.SUNDAY=1, MONDAY=2 … shift so Monday is the start.
+        val offset = if (dow == Calendar.SUNDAY) 6 else dow - Calendar.MONDAY
+        c.add(Calendar.DAY_OF_YEAR, -offset)
+        return c.timeInMillis
+    }
+
+    /** First millisecond of the month containing [millis]. */
+    fun startOfMonth(millis: Long): Long {
+        val c = Calendar.getInstance()
+        c.timeInMillis = millis
+        c.set(Calendar.HOUR_OF_DAY, 0)
+        c.set(Calendar.MINUTE, 0)
+        c.set(Calendar.SECOND, 0)
+        c.set(Calendar.MILLISECOND, 0)
+        c.set(Calendar.DAY_OF_MONTH, 1)
+        return c.timeInMillis
+    }
+
+    /** First millisecond of the year containing [millis]. */
+    fun startOfYear(millis: Long): Long {
+        val c = Calendar.getInstance()
+        c.timeInMillis = millis
+        c.set(Calendar.HOUR_OF_DAY, 0)
+        c.set(Calendar.MINUTE, 0)
+        c.set(Calendar.SECOND, 0)
+        c.set(Calendar.MILLISECOND, 0)
+        c.set(Calendar.DAY_OF_MONTH, 1)
+        c.set(Calendar.MONTH, Calendar.JANUARY)
+        return c.timeInMillis
+    }
+
+    /** Day keys for the week (7 days, Monday-Sunday) containing [millis]. */
+    fun weekKeys(millis: Long): List<String> {
+        val start = startOfWeek(millis)
+        return dayKeyRange(start, start + 6L * 24L * 60L * 60L * 1000L)
+    }
+
+    /** Day keys for the month containing [millis]. */
+    fun monthKeys(millis: Long): List<String> {
+        val start = startOfMonth(millis)
+        val c = Calendar.getInstance()
+        c.timeInMillis = start
+        c.add(Calendar.MONTH, 1)
+        c.add(Calendar.DAY_OF_YEAR, -1)
+        return dayKeyRange(start, c.timeInMillis)
+    }
+
+    /** Day keys for the year containing [millis]. */
+    fun yearKeys(millis: Long): List<String> {
+        val start = startOfYear(millis)
+        val c = Calendar.getInstance()
+        c.timeInMillis = start
+        c.add(Calendar.YEAR, 1)
+        c.add(Calendar.DAY_OF_YEAR, -1)
+        return dayKeyRange(start, c.timeInMillis)
+    }
+
+    /** Calorie surplus/deficit vs target for each logged day. Negative = deficit (good for a cut).
+     * Days with no diary entries are omitted. */
+    fun calorieDeltas(
+        diary: List<DiaryEntry>,
+        target: Int,
+    ): Map<String, Double> {
+        val byDay = HashMap<String, Double>()
+        for (entry in diary) {
+            val key = dayKey(entry.at)
+            byDay[key] = (byDay[key] ?: 0.0) + entry.kcal
+        }
+        val out = LinkedHashMap<String, Double>()
+        for ((key, kcal) in byDay) {
+            out[key] = kcal - target
+        }
+        return out
+    }
+
+    /** Heatmap bucket, 0..4, where 0 = neutral (no data or within ±50 kcal), 1 = small deficit,
+     * 2 = large deficit, 3 = small surplus, 4 = large surplus. */
+    fun heatBucket(delta: Double?): Int {
+        if (delta == null) return 0
+        return when {
+            delta <= -500 -> 2
+            delta <= -150 -> 1
+            delta >= 500 -> 4
+            delta >= 150 -> 3
+            else -> 0
+        }
     }
 }

@@ -25,6 +25,7 @@ import com.starreacher.app.data.Exercise
 import com.starreacher.app.data.CardioCalc
 import com.starreacher.app.data.CardioEntry
 import com.starreacher.app.data.CoachProfile
+import com.starreacher.app.data.DayLog
 import com.starreacher.app.data.DiaryEntry
 import com.starreacher.app.data.DietCalc
 import com.starreacher.app.data.Food
@@ -51,6 +52,7 @@ import com.starreacher.app.data.TrackMath
 import com.starreacher.app.data.newId
 import com.starreacher.app.location.LocationTracker
 import com.starreacher.app.location.RunService
+import com.starreacher.app.notify.DietScheduler
 import com.starreacher.app.notify.HabitCadence
 import com.starreacher.app.notify.HabitNotifier
 import com.starreacher.app.notify.HabitScheduler
@@ -141,6 +143,7 @@ class StarReacherViewModel(app: Application) : AndroidViewModel(app) {
     val reasonPrompt: StateFlow<Boolean> = _reasonPrompt.asStateFlow()
     val foods: StateFlow<List<Food>> = repo.foods
     val diary: StateFlow<List<DiaryEntry>> = repo.diary
+    val dayLogs: StateFlow<List<DayLog>> = repo.dayLogs
 
     /** Barcode awaiting manual entry after an OpenFoodFacts miss (null when idle). */
     private val _scanPrefill = MutableStateFlow<String?>(null)
@@ -221,6 +224,7 @@ class StarReacherViewModel(app: Application) : AndroidViewModel(app) {
             maybeRemindWeighIn()
             scheduleCheckupReminder(effective)
             scheduleHabits(effective)
+            scheduleDietReminder(effective)
             autoCheckUpdate(effective)
             autoFetchModelsIfNeeded(effective.aiBaseUrl, effective.aiApiKey)
             if (repo.activeCardio.value?.autoTrack == true) {
@@ -318,6 +322,7 @@ class StarReacherViewModel(app: Application) : AndroidViewModel(app) {
             MainActivity.ACTION_CHECKUPS -> _screen.value = Screen.Checkups
             MainActivity.ACTION_CHECKUP_REASON -> _reasonPrompt.value = true
             MainActivity.ACTION_CHECKUP_SNOOZE -> snoozeCheckup()
+            MainActivity.ACTION_DIET -> _screen.value = Screen.Diet
         }
     }
 
@@ -515,6 +520,7 @@ class StarReacherViewModel(app: Application) : AndroidViewModel(app) {
             repo.saveSettings(settings)
             scheduleCheckupReminder(settings)
             scheduleHabits(settings)
+            scheduleDietReminder(settings)
             _message.value = "Settings saved"
             refreshWidget()
         }
@@ -766,6 +772,7 @@ class StarReacherViewModel(app: Application) : AndroidViewModel(app) {
                     repo.bootstrap()
                     scheduleCheckupReminder(repo.settings.value)
                     scheduleHabits(repo.settings.value)
+                    scheduleDietReminder(repo.settings.value)
                     refreshWidget()
                     _message.value = "Restored $count files"
                 }
@@ -1488,13 +1495,39 @@ class StarReacherViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun saveTargets(calories: Int, proteinGrams: Int) {
+    /** Marks today (or [dayKey]) as logged so it counts toward the weight timeline. */
+    fun markDayLogged(dayKey: String = DietCalc.todayKey()) {
+        viewModelScope.launch {
+            repo.markDayLogged(dayKey)
+            _message.value = "Day marked logged"
+            scheduleDietReminder(repo.settings.value)
+        }
+    }
+
+    /** Unmarks [dayKey] so it no longer counts toward the timeline. */
+    fun unmarkDayLogged(dayKey: String = DietCalc.todayKey()) {
+        viewModelScope.launch {
+            repo.unmarkDayLogged(dayKey)
+            _message.value = "Day unmarked"
+        }
+    }
+
+    fun isDayLogged(dayKey: String = DietCalc.todayKey()): Boolean = repo.isDayLogged(dayKey)
+
+    fun saveTargets(
+        calories: Int,
+        proteinGrams: Int,
+        carbsGrams: Int = 0,
+        fatGrams: Int = 0,
+    ) {
         viewModelScope.launch {
             val s = repo.settings.value
             repo.saveSettings(
                 s.copy(
                     calorieTarget = calories.coerceAtLeast(0),
                     proteinTargetGrams = proteinGrams.coerceAtLeast(0),
+                    carbsTargetGrams = carbsGrams.coerceAtLeast(0),
+                    fatTargetGrams = fatGrams.coerceAtLeast(0),
                 ),
             )
             _message.value = "Targets saved"
@@ -1771,6 +1804,17 @@ class StarReacherViewModel(app: Application) : AndroidViewModel(app) {
                 settings,
                 repo.checkups.value,
                 repo.deferrals.value,
+            )
+        }
+    }
+
+    /** Arms the evening "log your food" reminder; called when settings or the logged flag change. */
+    private fun scheduleDietReminder(settings: AppSettings = repo.settings.value) {
+        runCatching {
+            DietScheduler.schedule(
+                getApplication(),
+                settings,
+                repo.dayLogs.value,
             )
         }
     }

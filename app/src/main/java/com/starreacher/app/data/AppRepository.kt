@@ -66,6 +66,9 @@ class AppRepository(val store: WorkoutStore) : AgentHost {
     private val _deferrals = MutableStateFlow<List<CheckupDeferral>>(emptyList())
     val deferrals: StateFlow<List<CheckupDeferral>> = _deferrals.asStateFlow()
 
+    private val _dayLogs = MutableStateFlow<List<DayLog>>(emptyList())
+    val dayLogs: StateFlow<List<DayLog>> = _dayLogs.asStateFlow()
+
     private var selectedProgramId: String? = null
     private var lastFinishedSnapshot: WorkoutSession? = null
 
@@ -84,6 +87,7 @@ class AppRepository(val store: WorkoutStore) : AgentHost {
         refreshWeighIns()
         refreshFoods()
         refreshDiary()
+        refreshDayLogs()
         _activeCardio.value = store.activeCardio()
         val saved = store.activeSession()
         if (saved != null && !saved.isFinished) {
@@ -211,6 +215,32 @@ class AppRepository(val store: WorkoutStore) : AgentHost {
         tombstone("${SyncEngine.DIARY_DIR}$id.json")
         refreshDiary()
     }
+
+    suspend fun refreshDayLogs() {
+        _dayLogs.value = store.dayLogs()
+    }
+
+    /** Marks [dayKey] as logged so the day counts toward the weight timeline. Idempotent. */
+    suspend fun markDayLogged(dayKey: String) {
+        val now = System.currentTimeMillis()
+        val existing = _dayLogs.value.firstOrNull { it.dayKey == dayKey }
+        if (existing?.logged == true) return
+        val log = (existing ?: DayLog(id = dayKey, dayKey = dayKey)).copy(logged = true, at = now)
+        store.saveDayLog(log)
+        refreshDayLogs()
+    }
+
+    /** Unmarks [dayKey] so the day no longer counts toward the timeline. Idempotent. */
+    suspend fun unmarkDayLogged(dayKey: String) {
+        val existing = _dayLogs.value.firstOrNull { it.dayKey == dayKey } ?: return
+        if (!existing.logged) return
+        val log = existing.copy(logged = false, at = System.currentTimeMillis())
+        store.saveDayLog(log)
+        refreshDayLogs()
+    }
+
+    fun isDayLogged(dayKey: String): Boolean =
+        _dayLogs.value.any { it.dayKey == dayKey && it.logged }
 
     suspend fun saveProfile(profile: CoachProfile) {
         saveSettings(_settings.value.copy(profile = profile.copy(updatedAt = System.currentTimeMillis())))
@@ -352,6 +382,7 @@ class AppRepository(val store: WorkoutStore) : AgentHost {
         refreshWeighIns()
         refreshFoods()
         refreshDiary()
+        refreshDayLogs()
         _settings.value = store.settings()
         result
     }

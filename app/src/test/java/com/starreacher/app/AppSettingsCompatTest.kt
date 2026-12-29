@@ -46,4 +46,32 @@ class AppSettingsCompatTest {
         assertEquals("2026-12-28", back.checkupNudgeDayKey)
         assertEquals(1234L, back.checkupSnoozeUntil)
     }
+
+    @Test
+    fun oldSettingsWithoutDietFieldsDecodeWithDefaults() {
+        val old = """{"protocol":"FTP","host":"nas.local"}"""
+        val s = AppJson.decodeFromString<AppSettings>(old)
+        assertEquals(0, s.carbsTargetGrams)
+        assertEquals(0, s.fatTargetGrams)
+        assertTrue(!s.dietReminderEnabled)
+        assertEquals(19, s.dietReminderHour)
+        assertEquals("", s.dietLastNotifiedDay)
+    }
+
+    @Test
+    fun currentSettingsRoundTripKeepsTheDietFields() {
+        val s = AppSettings(
+            carbsTargetGrams = 250,
+            fatTargetGrams = 70,
+            dietReminderEnabled = true,
+            dietReminderHour = 20,
+            dietLastNotifiedDay = "2026-12-29",
+        )
+        val back = AppJson.decodeFromString<AppSettings>(AppJson.encodeToString(s))
+        assertEquals(250, back.carbsTargetGrams)
+        assertEquals(70, back.fatTargetGrams)
+        assertTrue(back.dietReminderEnabled)
+        assertEquals(20, back.dietReminderHour)
+        assertEquals("2026-12-29", back.dietLastNotifiedDay)
+    }
 }

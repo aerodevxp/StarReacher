@@ -65,6 +65,7 @@ class SyncEngine(
         const val FOODS_DIR = "foods/"
         const val DIARY_DIR = "diary/"
         const val DEFERRALS_DIR = "deferrals/"
+        const val DAYLOGS_DIR = "daylogs/"
         const val ACTIVE_SESSION_FILE = "active_session.json"
         const val ACTIVE_CARDIO_FILE = "active_cardio.json"
         const val BACKUPS_DIR = "backups/"
@@ -435,6 +436,8 @@ class SyncEngine(
         for (f in diary) out += DIARY_DIR + f.name to f
         val deferrals = store.deferralsDir.listFiles { f -> f.isFile && f.name.endsWith(".json") } ?: emptyArray()
         for (f in deferrals) out += DEFERRALS_DIR + f.name to f
+        val dayLogs = store.dayLogsDir.listFiles { f -> f.isFile && f.name.endsWith(".json") } ?: emptyArray()
+        for (f in dayLogs) out += DAYLOGS_DIR + f.name to f
         val active = File(store.rootDir, ACTIVE_SESSION_FILE)
         if (active.isFile) out += ACTIVE_SESSION_FILE to active
         val activeCardio = File(store.rootDir, ACTIVE_CARDIO_FILE)
@@ -462,6 +465,8 @@ class SyncEngine(
                 File(store.diaryDir, remoteName.removePrefix(DIARY_DIR))
             remoteName.startsWith(DEFERRALS_DIR) ->
                 File(store.deferralsDir, remoteName.removePrefix(DEFERRALS_DIR))
+            remoteName.startsWith(DAYLOGS_DIR) ->
+                File(store.dayLogsDir, remoteName.removePrefix(DAYLOGS_DIR))
             else -> File(store.rootDir, remoteName)
         }
         store.writeBytesAtomic(target, bytes)

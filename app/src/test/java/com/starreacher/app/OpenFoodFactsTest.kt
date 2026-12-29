@@ -63,6 +63,36 @@ class OpenFoodFactsTest {
     }
 
     @Test
+    fun servingSizePopulatesServingGramsNotVolume() {
+        val food = OpenFoodFacts.parseProduct(nutella)!!
+        assertEquals(15.0, food.servingGrams, 0.001)
+        assertEquals(0.0, food.volumeMl, 0.001)
+    }
+
+    @Test
+    fun aVolumeLabelPopulatesVolumeMlNotServingGrams() {
+        val payload = """
+            {"product":{"product_name":"Cola","serving_size":"330 ml",
+            "nutriments":{"energy-kcal_100g":42}}}
+        """.trimIndent()
+        val food = OpenFoodFacts.parseProduct(payload)!!
+        assertEquals("330 ml", food.servingLabel)
+        assertEquals(330.0, food.volumeMl, 0.001)
+        assertEquals(0.0, food.servingGrams, 0.001)
+    }
+
+    @Test
+    fun aServingSizeWithNoRecognisableMeasureLeavesBothAtZero() {
+        val payload = """
+            {"product":{"product_name":"Bar","serving_size":"1 bar",
+            "nutriments":{"energy-kcal_100g":400}}}
+        """.trimIndent()
+        val food = OpenFoodFacts.parseProduct(payload)!!
+        assertEquals(0.0, food.servingGrams, 0.001)
+        assertEquals(0.0, food.volumeMl, 0.001)
+    }
+
+    @Test
     fun rejectsTheNotFoundReply() {
         assertNull(OpenFoodFacts.parseProduct("{\"status\":0,\"status_verbose\":\"product not found\"}"))
     }

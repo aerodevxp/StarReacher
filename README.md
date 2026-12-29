@@ -235,12 +235,28 @@ daily calorie/protein targets.
   figures OpenFoodFacts stores to the serving size the entry names (or left per 100 g when it
   names none). Tap a hit to save it and log one serving. OpenFoodFacts is contributor-entered
   data, so check the label when it matters.
-- **Food dialog** - name, brand, serving label ("100 g", "1 bar"), kcal and protein/carbs/fat.
-  Tap a food to log it in servings.
-- **Today card** - kcal against the target with a progress bar, plus protein/carbs/fat totals.
-- **Targets** - set from the card or from Profile → *Reminders*, or use the suggested target
-  derived from weight, height and the goal text (Mifflin-St Jeor, sex-neutral midpoint, age 30).
-  The maths is a beta estimate, not medical advice.
+- **Food dialog** - name, brand, serving label, kcal and protein/carbs/fat. The serving **must**
+  name a weight or volume ("100 g", "250 ml"); a unit-less label like "1 serving" is rejected so
+  servings and grams can always be converted. OpenFoodFacts entries fill the weight/volume from
+  `serving_quantity` or the `serving_size` text.
+- **Log dialog** - type servings or grams; the two convert through the food's serving weight, and a
+  known volume (ml) is shown read-only. Tap a food to open it.
+- **Today card** - kcal against the target with a progress bar, protein/carbs/fat cells, and one
+  progress bar per macro that has a target set.
+- **Targets** - calories, protein, carbs and fat targets set from the card or from Profile →
+  *Reminders*, or use the suggested calorie target derived from weight, height and the goal text
+  (Mifflin-St Jeor, sex-neutral midpoint, age 30). The maths is a beta estimate, not medical
+  advice.
+- **Mark day as logged** - a card under the diary flips a per-day `DayLog` flag (`daylogs/<dayKey>.json`,
+  id is the day key). Until the day is marked logged it does not count toward the timeline and the
+  reminder still fires.
+- **Timeline heatmap** - a GitHub-style calendar in the Timeline card colours each day by its
+  calorie deficit (green) or surplus (orange) against the target. **Week/Month/Year** switches the
+  zoom; tap a cell for that day's kcal, macros, nearest weight and logged status. Only days marked
+  logged are coloured.
+- **Log-food reminder** - one evening notification (default 19:00, hour configurable in Profile →
+  *Reminders*) that fires if the day isn't marked logged yet. Silent when the day is already
+  logged.
 
 ## Home-screen widget
 
