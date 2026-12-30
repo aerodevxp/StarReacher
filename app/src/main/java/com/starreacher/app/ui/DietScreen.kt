@@ -2,7 +2,9 @@ package com.starreacher.app.ui
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,6 +20,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -26,6 +29,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.filled.KeyboardArrowRight
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -51,11 +56,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
 import com.starreacher.app.data.DayLog
+import com.starreacher.app.data.DayTotals
 import com.starreacher.app.data.DiaryEntry
 import com.starreacher.app.data.DietCalc
 import com.starreacher.app.data.Food
@@ -89,6 +98,8 @@ fun DietScreen(vm: StarReacherViewModel, snackbar: SnackbarHostState) {
     var targetsOpen by remember { mutableStateOf(false) }
     var heatZoom by remember { mutableStateOf(HeatZoom.WEEK) }
     var heatDay by remember { mutableStateOf<String?>(null) }
+    var selectedDay by remember { mutableStateOf(DietCalc.todayKey()) }
+    var calendarOpen by remember { mutableStateOf(false) }
     val dayLogs by vm.dayLogs.collectAsState()
 
     LaunchedEffect(Unit) { vm.clearRemoteFoods() }
@@ -98,7 +109,13 @@ fun DietScreen(vm: StarReacherViewModel, snackbar: SnackbarHostState) {
     // OpenFoodFacts is searched as the query changes; the ViewModel debounces and cancels stale calls.
     LaunchedEffect(query) { vm.searchOpenFoodFacts(query) }
 
-    val today = remember(diary) { DietCalc.entriesOn(diary, System.currentTimeMillis()) }
+    // Entries for the day in view. Defaults to today; the stepper moves it so a missed meal
+    // can still be back-filled onto the right calendar day.
+    val todayDayKey = DietCalc.todayKey()
+    val viewingToday = selectedDay == todayDayKey
+    val today = remember(diary, selectedDay) {
+        diary.filter { DietCalc.dayKey(it.at) == selectedDay }.sortedByDescending { it.at }
+    }
     val totals = remember(today) { DietCalc.totals(today) }
     val recents = remember(diary, foods) { DietCalc.recentFoods(diary, foods, 5) }
     val filtered = remember(foods, query) {
@@ -126,7 +143,7 @@ fun DietScreen(vm: StarReacherViewModel, snackbar: SnackbarHostState) {
     }
 
     val scanLauncher = rememberLauncherForActivityResult(ScanContract()) { result ->
-        result.contents?.takeIf { it.isNotBlank() }?.let { vm.scanBarcode(it) }
+        result.contents?.takeIf { it.isNotBlank() }?.let { vm.scanBarcode(it, selectedDay) }
     }
 
     Scaffold(
@@ -156,12 +173,50 @@ fun DietScreen(vm: StarReacherViewModel, snackbar: SnackbarHostState) {
             item(key = "today") {
                 StarCard(Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(16.dp)) {
-                        Text(
-                            "Today",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.primary,
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            IconButton(
+                                onClick = { selectedDay = DietCalc.shiftDayKey(selectedDay, -1) },
+                            ) {
+                                Icon(Icons.Default.KeyboardArrowLeft, contentDescription = "Previous day")
+                            }
+                            Text(
+                                DietCalc.dayLabel(selectedDay) + "  ▾",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .pointerInput(selectedDay, todayDayKey) {
+                                        var dragTotal = 0f
+                                        detectHorizontalDragGestures(
+                                            onDragStart = { dragTotal = 0f },
+                                            onDragEnd = {
+                                                // Swipe left = next day, swipe right = previous day.
+                                                if (dragTotal > 60f) {
+                                                    selectedDay = DietCalc.shiftDayKey(selectedDay, -1)
+                                                } else if (dragTotal < -60f && selectedDay < todayDayKey) {
+                                                    selectedDay = DietCalc.shiftDayKey(selectedDay, 1)
+                                                }
+                                                dragTotal = 0f
+                                            },
+                                            onHorizontalDrag = { _, dragAmount -> dragTotal += dragAmount },
+                                        )
+                                    }
+                                    .clickable { calendarOpen = true },
+                            )
+                            if (!viewingToday) {
+                                TextButton(onClick = { selectedDay = todayDayKey }) { Text("Today") }
+                            }
+                            IconButton(
+                                onClick = { selectedDay = DietCalc.shiftDayKey(selectedDay, 1) },
+                                enabled = !viewingToday,
+                            ) {
+                                Icon(Icons.Default.KeyboardArrowRight, contentDescription = "Next day")
+                            }
+                        }
                         Spacer(Modifier.height(6.dp))
                         val target = settings.calorieTarget
                         Text(
@@ -179,6 +234,21 @@ fun DietScreen(vm: StarReacherViewModel, snackbar: SnackbarHostState) {
                                 progress = { (totals.kcal / target.toDouble()).toFloat().coerceIn(0f, 1f) },
                                 modifier = Modifier.fillMaxWidth().height(8.dp),
                             )
+                        }
+                        val dayLogged = dayLogs.any { it.dayKey == selectedDay && it.logged }
+                        val dayWord = if (viewingToday) "Today" else DietCalc.dayLabel(selectedDay)
+                        Spacer(Modifier.height(4.dp))
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                if (dayLogged) "$dayWord is marked logged" else "$dayWord isn't marked logged yet",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (dayLogged) MaterialTheme.colorScheme.primary
+                                else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.weight(1f),
+                            )
+                            TextButton(onClick = {
+                                if (dayLogged) vm.unmarkDayLogged(selectedDay) else vm.markDayLogged(selectedDay)
+                            }) { Text(if (dayLogged) "Unmark" else "Mark logged") }
                         }
                         Spacer(Modifier.height(8.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -220,15 +290,24 @@ fun DietScreen(vm: StarReacherViewModel, snackbar: SnackbarHostState) {
             if (today.isNotEmpty()) {
                 item(key = "today-head") {
                     Text(
-                        "Logged today",
+                        if (viewingToday) "Logged today" else "Logged " + DietCalc.dayLabel(selectedDay),
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.primary,
                     )
                 }
-                items(today, key = { it.id }) { entry ->
-                    StarCard(Modifier.fillMaxWidth()) {
+                itemsIndexed(today, key = { _, entry -> entry.id }) { index, entry ->
+                    val accent = entryAccents[index % entryAccents.size]
+                    StarCard(Modifier.fillMaxWidth(), accent = accent) {
                         Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Box(
+                                Modifier
+                                    .width(4.dp)
+                                    .height(40.dp)
+                                    .clip(RoundedCornerShape(2.dp))
+                                    .background(accent),
+                            )
+                            Spacer(Modifier.width(10.dp))
                             Column(Modifier.weight(1f)) {
                                 Text(
                                     entry.name.ifBlank { "Food" },
@@ -255,36 +334,6 @@ fun DietScreen(vm: StarReacherViewModel, snackbar: SnackbarHostState) {
                             IconButton(onClick = { vm.deleteDiaryEntry(entry.id) }) {
                                 Icon(Icons.Default.Delete, contentDescription = "Remove")
                             }
-                        }
-                    }
-                }
-            }
-
-            item(key = "mark-logged") {
-                val todayKey = DietCalc.todayKey()
-                val logged = dayLogs.any { it.dayKey == todayKey && it.logged }
-                StarCard(Modifier.fillMaxWidth()) {
-                    Row(
-                        Modifier.padding(12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(Modifier.weight(1f)) {
-                            Text(
-                                if (logged) "Today is marked logged" else "Today isn't marked logged yet",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                            Text(
-                                if (logged) "Counts toward your timeline. Tap to undo."
-                                else "Mark it logged when you're done so it counts toward your timeline.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        TextButton(onClick = {
-                            if (logged) vm.unmarkDayLogged(todayKey) else vm.markDayLogged(todayKey)
-                        }) {
-                            Text(if (logged) "Unmark" else "Mark logged")
                         }
                     }
                 }
@@ -385,7 +434,7 @@ fun DietScreen(vm: StarReacherViewModel, snackbar: SnackbarHostState) {
                         val food = hits[index]
                         FoodRow(
                             food = food,
-                            onClick = { vm.acceptRemoteFood(food) },
+                            onClick = { vm.acceptRemoteFood(food, selectedDay) },
                             onDelete = null,
                             actionLabel = "Log",
                         )
@@ -467,13 +516,50 @@ fun DietScreen(vm: StarReacherViewModel, snackbar: SnackbarHostState) {
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
+                    val addKcal = logging.kcal * effectiveServings
+                    val addProtein = logging.proteinG * effectiveServings
+                    val addCarbs = logging.carbsG * effectiveServings
+                    val addFat = logging.fatG * effectiveServings
+                    Spacer(Modifier.height(12.dp))
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f))
+                            .padding(10.dp),
+                    ) {
+                        Column {
+                            Text(
+                                if (effectiveServings > 0.0) String.format(Locale.US, "Adds %.0f kcal", addKcal)
+                                else "Enter an amount",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                            if (effectiveServings > 0.0) {
+                                Text(
+                                    String.format(Locale.US, "P %.0f C %.0f F %.0f g", addProtein, addCarbs, addFat),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                val target = settings.calorieTarget
+                                val newTotal = totals.kcal + addKcal
+                                Text(
+                                    if (target > 0) String.format(Locale.US, "Day total %.0f / %d kcal", newTotal, target)
+                                    else String.format(Locale.US, "Day total %.0f kcal", newTotal),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
                 }
             },
             confirmButton = {
                 TextButton(
                     enabled = effectiveServings > 0.0,
                     onClick = {
-                        vm.logFood(logging, effectiveServings)
+                        vm.logFood(logging, effectiveServings, selectedDay)
                         logFor = null
                     },
                 ) { Text("Log") }
@@ -562,6 +648,19 @@ fun DietScreen(vm: StarReacherViewModel, snackbar: SnackbarHostState) {
                 }) { Text("Save") }
             },
             dismissButton = { TextButton(onClick = { targetsOpen = false }) { Text("Cancel") } },
+        )
+    }
+
+    if (calendarOpen) {
+        DayCalendarDialog(
+            selectedDay = selectedDay,
+            totalsByDay = remember(diary) { DietCalc.totalsByDay(diary) },
+            loggedDays = remember(dayLogs) { DietCalc.loggedDayKeys(dayLogs) },
+            onPick = {
+                selectedDay = it
+                calendarOpen = false
+            },
+            onDismiss = { calendarOpen = false },
         )
     }
 
@@ -846,6 +945,180 @@ private fun FoodRow(
                 )
             }
         }
+    }
+}
+
+// Accent colours cycled across the logged-food cards so neighbouring entries read as separate
+// items instead of one long list. Tuned to sit on the navy StarCard without clashing with the
+// starlight primary.
+private val entryAccents: List<Color> = listOf(
+    Starlight,
+    StarBlue,
+    Nebula,
+    Color(0xFF7FD8A6),
+    Color(0xFFFF9E7F),
+)
+
+/**
+ * Month calendar used by the date picker at the top of the Nutrition screen. Each day cell is
+ * colour-coded: green when the day is marked fully logged, yellow when it has at least one diary
+ * entry but is not marked logged, and the default surface colour when it is empty. Days with food
+ * also show their kcal and protein inline. Tapping a day loads it into the diary view.
+ */
+@Composable
+private fun DayCalendarDialog(
+    selectedDay: String,
+    totalsByDay: Map<String, DayTotals>,
+    loggedDays: Set<String>,
+    onPick: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val todayKey = remember { DietCalc.todayKey() }
+    val selectedMs = remember(selectedDay) { DietCalc.parseDayKey(selectedDay) ?: System.currentTimeMillis() }
+    var monthAnchor by remember(selectedDay) { mutableStateOf(DietCalc.startOfMonth(selectedMs)) }
+    val monthKeys = remember(monthAnchor) {
+        val start = monthAnchor
+        val c = java.util.Calendar.getInstance().apply {
+            timeInMillis = start
+            add(java.util.Calendar.MONTH, 1)
+            add(java.util.Calendar.DAY_OF_YEAR, -1)
+        }
+        DietCalc.dayKeyRange(start, c.timeInMillis)
+    }
+    val leadingBlanks = remember(monthKeys) {
+        monthKeys.firstOrNull()?.let { DietCalc.parseDayKey(it) }?.let { DietCalc.mondayIndex(it) } ?: 0
+    }
+    val monthTitle = remember(monthAnchor) {
+        DietCalc.formatDay(DietCalc.dayKey(monthAnchor), "MMMM yyyy")
+    }
+    val defaultCell = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
+    val entryCell = Color(0xFFF2C879).copy(alpha = 0.35f)
+    val loggedCell = Color(0xFF2E7D32).copy(alpha = 0.75f)
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                IconButton(onClick = { monthAnchor = DietCalc.monthStartPlus(monthAnchor, -1) }) {
+                    Icon(Icons.Default.KeyboardArrowLeft, contentDescription = "Previous month")
+                }
+                Text(
+                    monthTitle,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.weight(1f),
+                    textAlign = TextAlign.Center,
+                )
+                IconButton(onClick = { monthAnchor = DietCalc.monthStartPlus(monthAnchor, 1) }) {
+                    Icon(Icons.Default.KeyboardArrowRight, contentDescription = "Next month")
+                }
+            }
+        },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                Row(Modifier.fillMaxWidth()) {
+                    listOf("M", "T", "W", "T", "F", "S", "S").forEach { d ->
+                        Text(
+                            d,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+                Spacer(Modifier.height(4.dp))
+                val cells: List<String?> = List(leadingBlanks) { null } + monthKeys
+                val cellHeight = 56.dp
+                for (row in cells.chunked(7)) {
+                    Row(Modifier.fillMaxWidth()) {
+                        for (cell in row) {
+                            if (cell == null) {
+                                Spacer(Modifier.weight(1f).height(cellHeight))
+                            } else {
+                                val logged = cell in loggedDays
+                                val dayTotals = totalsByDay[cell]
+                                val bg = when {
+                                    logged -> loggedCell
+                                    dayTotals != null -> entryCell
+                                    else -> defaultCell
+                                }
+                                val isSelected = cell == selectedDay
+                                val isToday = cell == todayKey
+                                val borderColor = when {
+                                    isSelected -> MaterialTheme.colorScheme.primary
+                                    isToday -> MaterialTheme.colorScheme.secondary
+                                    else -> Color.Transparent
+                                }
+                                Box(
+                                    Modifier
+                                        .weight(1f)
+                                        .height(cellHeight)
+                                        .padding(2.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Column(
+                                        Modifier
+                                            .fillMaxSize()
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(bg)
+                                            .border(1.5.dp, borderColor, RoundedCornerShape(8.dp))
+                                            .clickable { onPick(cell) },
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.Center,
+                                    ) {
+                                        Text(
+                                            cell.takeLast(2).trimStart('0'),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = Color.White,
+                                            fontWeight = if (isSelected || isToday) FontWeight.Bold else FontWeight.Normal,
+                                        )
+                                        if (dayTotals != null && dayTotals.kcal > 0.0) {
+                                            Text(
+                                                String.format(Locale.US, "%.0f", dayTotals.kcal),
+                                                fontSize = 9.sp,
+                                                color = Color.White.copy(alpha = 0.92f),
+                                                maxLines = 1,
+                                            )
+                                            if (dayTotals.proteinG >= 0.5) {
+                                                Text(
+                                                    String.format(Locale.US, "P%.0f", dayTotals.proteinG),
+                                                    fontSize = 8.sp,
+                                                    color = Color.White.copy(alpha = 0.78f),
+                                                    maxLines = 1,
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    LegendDot(Color(0xFF2E7D32).copy(alpha = 0.75f), "Marked logged")
+                    LegendDot(Color(0xFFF2C879).copy(alpha = 0.35f), "Food logged")
+                    LegendDot(defaultCell, "Empty")
+                }
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "In a cell: kcal, then protein (P). Swipe the date up top to change days.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Close") } },
+    )
+}
+
+@Composable
+private fun LegendDot(color: Color, label: String) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.size(10.dp).clip(RoundedCornerShape(3.dp)).background(color))
+        Spacer(Modifier.width(4.dp))
+        Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 

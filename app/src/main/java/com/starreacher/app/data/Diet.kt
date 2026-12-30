@@ -211,6 +211,69 @@ object DietCalc {
     /** Today's key in the device's default time zone. */
     fun todayKey(): String = dayKey(System.currentTimeMillis())
 
+    /** Short human label for a day key: "Today", "Yesterday", or "Mon, Dec 29". */
+    fun dayLabel(dayKey: String, now: Long = System.currentTimeMillis()): String =
+        relativeDay(dayKey, now) ?: formatDay(dayKey, "EEE, MMM d")
+
+    /** "Today" / "Yesterday" when [dayKey] is one of them, else null. */
+    fun relativeDay(dayKey: String, now: Long = System.currentTimeMillis()): String? = when (dayKey) {
+        dayKey(now) -> "Today"
+        dayKeyPlus(now, -1) -> "Yesterday"
+        else -> null
+    }
+
+    /** Formats [dayKey] with [pattern] in the device time zone; falls back to the raw key. */
+    fun formatDay(dayKey: String, pattern: String): String {
+        val ms = parseDayKey(dayKey) ?: return dayKey
+        return java.text.SimpleDateFormat(pattern, Locale.US).format(java.util.Date(ms))
+    }
+
+    /** Shifts a yyyy-MM-dd [dayKey] by [days] days; unchanged when it cannot be parsed. */
+    fun shiftDayKey(dayKey: String, days: Int): String {
+        val ms = parseDayKey(dayKey) ?: return dayKey
+        return dayKeyPlus(ms, days)
+    }
+
+    /** Millis for the first moment of [dayKey], or null when it is not a yyyy-MM-dd date. */
+    fun parseDayKey(dayKey: String): Long? = runCatching {
+        java.text.SimpleDateFormat("yyyy-MM-dd", Locale.US)
+            .apply { isLenient = false }
+            .parse(dayKey)?.time
+    }.getOrNull()
+
+    /** Timestamp to store a diary entry logged for [dayKey]: now for today, midday otherwise so the
+     *  entry lands on the right calendar day regardless of the current clock time. */
+    fun logTimestamp(dayKey: String, now: Long = System.currentTimeMillis()): Long {
+        if (dayKey == dayKey(now)) return now
+        val start = parseDayKey(dayKey) ?: return now
+        return start + 12L * 60L * 60L * 1000L
+    }
+
+    /** Monday-based weekday index (0 = Monday … 6 = Sunday) of [millis]. */
+    fun mondayIndex(millis: Long): Int {
+        val dow = Calendar.getInstance().apply { timeInMillis = millis }.get(Calendar.DAY_OF_WEEK)
+        return if (dow == Calendar.SUNDAY) 6 else dow - Calendar.MONDAY
+    }
+
+    /** First millisecond of the month [months] away from the month containing [millis]. */
+    fun monthStartPlus(millis: Long, months: Int): Long {
+        val c = Calendar.getInstance()
+        c.timeInMillis = startOfMonth(millis)
+        c.add(Calendar.MONTH, months)
+        return c.timeInMillis
+    }
+
+    /** Totals for each calendar day that has entries, keyed by day key ("2026-12-29"). */
+    fun totalsByDay(diary: List<DiaryEntry>): Map<String, DayTotals> =
+        diary.groupBy { dayKey(it.at) }.mapValues { (_, entries) -> totals(entries) }
+
+    /** Calendar days that have at least one diary entry. */
+    fun entryDayKeys(diary: List<DiaryEntry>): Set<String> = diary.map { dayKey(it.at) }.toSet()
+
+    /** Calendar days marked as fully logged. */
+    fun loggedDayKeys(dayLogs: List<DayLog>): Set<String> =
+        dayLogs.filter { it.logged }.map { it.dayKey }.toSet()
+
     /** Returns the day key for [millis] offset by [days] days. */
     fun dayKeyPlus(millis: Long, days: Int): String {
         val c = Calendar.getInstance()

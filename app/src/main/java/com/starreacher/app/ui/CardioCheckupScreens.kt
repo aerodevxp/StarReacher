@@ -65,13 +65,16 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
@@ -90,8 +93,10 @@ import com.starreacher.app.data.CardioCalc
 import com.starreacher.app.data.CardioEntry
 import com.starreacher.app.data.Checkup
 import com.starreacher.app.data.HealthCalc
+import com.starreacher.app.data.MapTiles
 import com.starreacher.app.data.PhotoProcessing
 import com.starreacher.app.data.ProgressPhoto
+import com.starreacher.app.map.MapTileSource
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -99,8 +104,6 @@ import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import androidx.compose.ui.graphics.StrokeJoin
-import com.starreacher.app.data.ProjectedPoint
-import com.starreacher.app.data.RouteMath
 import com.starreacher.app.data.TrackPoint
 
 private val CARDIO_KINDS = listOf("Run", "Walk", "Cycle", "Hike")
@@ -458,33 +461,91 @@ private fun EstimateCell(label: String, value: String) {
     }
 }
 
+/**
+ * Route map: OpenStreetMap tiles behind the recorded GPS track, framed so the whole route fits.
+ * Tiles are fetched and cached by [MapTileSource]; while they load, or when the device is offline,
+ * the route still draws on a neutral card so the shape is never lost. The map is dimmed slightly
+ * so the gold track keeps its contrast against bright map imagery.
+ */
 @Composable
 private fun RouteMap(route: List<TrackPoint>, modifier: Modifier = Modifier) {
-    val points = remember(route) { RouteMath.project(route) }
-    val line = MaterialTheme.colorScheme.primary
-    val marker = MaterialTheme.colorScheme.surface
-    Canvas(modifier) {
-        val n = points.size
-        if (n < 2) return@Canvas
-        val side = minOf(size.width, size.height)
-        val offX = (size.width - side) / 2f
-        val offY = (size.height - side) / 2f
-        fun px(p: ProjectedPoint) = Offset(offX + p.x * side, offY + p.y * side)
+    val context = LocalContext.current
+    val density = LocalDensity.current
+    // World pixels are treated as dp so the map looks the same size at any screen density.
+    val scale = density.density
+    var boxPx by remember { mutableStateOf(IntSize.Zero) }
+
+    val frame = remember(route, boxPx, scale) {
+        if (boxPx.width <= 0 || boxPx.height <= 0) {
+            null
+        } else {
+            MapTiles.frame(
+                points = route,
+                widthPx = boxPx.width / scale,
+                heightPx = boxPx.height / scale,
+                paddingPx = 18f,
+            )
+        }
+    }
+    val tiles = remember(frame, boxPx, scale) {
+        if (frame == null) {
+            emptyList()
+        } else {
+            MapTiles.tiles(frame, boxPx.width / scale, boxPx.height / scale)
+        }
+    }
+    var bitmaps by remember { mutableStateOf<Map<MapTiles.Tile, ImageBitmap>>(emptyMap()) }
+    LaunchedEffect(tiles) {
+        bitmaps = if (tiles.isEmpty()) emptyMap() else MapTileSource.load(context, tiles)
+    }
+
+    val routeColor = MaterialTheme.colorScheme.primary
+    val markerColor = MaterialTheme.colorScheme.surface
+    val scrim = Color(0xFF0A1122).copy(alpha = 0.30f)
+    val fallback = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+
+    Canvas(modifier.onSizeChanged { boxPx = it }) {
+        if (route.size < 2) return@Canvas
+        drawRect(fallback)
+        val f = frame ?: return@Canvas
+        val tileSide = (MapTiles.TILE_SIZE * scale).toInt()
+        for ((tile, bitmap) in bitmaps) {
+            drawImage(
+                image = bitmap,
+                dstOffset = IntOffset(
+                    (MapTiles.tileLeft(tile, f) * scale).roundToInt(),
+                    (MapTiles.tileTop(tile, f) * scale).roundToInt(),
+                ),
+                dstSize = IntSize(tileSide, tileSide),
+            )
+        }
+        if (bitmaps.isNotEmpty()) drawRect(scrim)
+
+        fun px(p: TrackPoint) = Offset(
+            f.screenX(p.lon) * scale,
+            f.screenY(p.lat) * scale,
+        )
         val path = Path()
-        points.forEachIndexed { i, p ->
+        route.forEachIndexed { i, p ->
             val o = px(p)
             if (i == 0) path.moveTo(o.x, o.y) else path.lineTo(o.x, o.y)
         }
+        // Dark halo under the track so it reads over light map tiles.
         drawPath(
             path,
-            color = line,
+            color = Color.Black.copy(alpha = 0.55f),
+            style = Stroke(width = 6.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
+        )
+        drawPath(
+            path,
+            color = routeColor,
             style = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
         )
         // Start and finish dots so loops and out-and-backs read correctly.
-        drawCircle(color = line, radius = 4.5.dp.toPx(), center = px(points.first()))
-        drawCircle(color = marker, radius = 2.5.dp.toPx(), center = px(points.first()))
-        drawCircle(color = line, radius = 5.5.dp.toPx(), center = px(points.last()))
-        drawCircle(color = marker, radius = 2.5.dp.toPx(), center = px(points.last()))
+        drawCircle(color = routeColor, radius = 5.dp.toPx(), center = px(route.first()))
+        drawCircle(color = markerColor, radius = 2.5.dp.toPx(), center = px(route.first()))
+        drawCircle(color = routeColor, radius = 6.dp.toPx(), center = px(route.last()))
+        drawCircle(color = markerColor, radius = 2.5.dp.toPx(), center = px(route.last()))
     }
 }
 

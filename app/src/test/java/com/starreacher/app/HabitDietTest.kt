@@ -250,6 +250,69 @@ class DietCalcTest {
     }
 
     @Test
+    fun shiftDayKeyMovesAcrossMonthAndYearBoundaries() {
+        assertEquals("2026-01-01", DietCalc.shiftDayKey("2025-12-31", 1))
+        assertEquals("2025-12-31", DietCalc.shiftDayKey("2026-01-01", -1))
+        assertEquals("2026-03-01", DietCalc.shiftDayKey("2026-02-28", 1))
+        assertEquals("not-a-day", DietCalc.shiftDayKey("not-a-day", 3))
+    }
+
+    @Test
+    fun dayLabelNamesTodayYesterdayAndDates() {
+        val now = 1_700_000_000_000L
+        assertEquals("Today", DietCalc.dayLabel(DietCalc.dayKey(now), now))
+        assertEquals("Yesterday", DietCalc.dayLabel(DietCalc.dayKey(now - day), now))
+        val older = DietCalc.dayLabel(DietCalc.dayKey(now - 5 * day), now)
+        assertTrue(older.contains(" "))
+        assertEquals(older, DietCalc.formatDay(DietCalc.dayKey(now - 5 * day), "EEE, MMM d"))
+    }
+
+    @Test
+    fun logTimestampPutsPastEntriesMiddayAndTodayAtNow() {
+        val now = System.currentTimeMillis()
+        assertEquals(now, DietCalc.logTimestamp(DietCalc.todayKey(), now))
+        val pastKey = DietCalc.dayKey(now - 3 * day)
+        val at = DietCalc.logTimestamp(pastKey, now)
+        assertEquals(pastKey, DietCalc.dayKey(at))
+        assertEquals(DietCalc.logTimestamp(pastKey, now), DietCalc.logTimestamp(pastKey, now))
+    }
+
+    @Test
+    fun totalsByDayGroupsEntriesPerCalendarDay() {
+        val now = System.currentTimeMillis()
+        val diary = listOf(
+            DiaryEntry(at = now, name = "Oats", kcal = 150.0, proteinG = 6.0, carbsG = 27.0, fatG = 3.0),
+            DiaryEntry(at = now, name = "Eggs", kcal = 100.0, proteinG = 12.0, carbsG = 1.0, fatG = 7.0),
+            DiaryEntry(at = now - day, name = "Pizza", kcal = 500.0, proteinG = 20.0),
+        )
+        val byDay = DietCalc.totalsByDay(diary)
+        assertEquals(2, byDay.size)
+        val todayTotals = byDay[DietCalc.dayKey(now)]!!
+        assertEquals(250.0, todayTotals.kcal, 0.01)
+        assertEquals(18.0, todayTotals.proteinG, 0.01)
+        assertEquals(2, todayTotals.entries)
+        val yesterdayTotals = byDay[DietCalc.dayKey(now - day)]!!
+        assertEquals(500.0, yesterdayTotals.kcal, 0.01)
+        assertTrue(DietCalc.totalsByDay(emptyList()).isEmpty())
+    }
+
+    @Test
+    fun entryAndLoggedDayKeysSplitDiaryAndFlags() {
+        val now = System.currentTimeMillis()
+        val diary = listOf(
+            DiaryEntry(at = now, kcal = 100.0),
+            DiaryEntry(at = now - day, kcal = 200.0),
+        )
+        val keys = DietCalc.entryDayKeys(diary)
+        assertEquals(setOf(DietCalc.dayKey(now), DietCalc.dayKey(now - day)), keys)
+        val logs = listOf(
+            DayLog(dayKey = DietCalc.dayKey(now), logged = true),
+            DayLog(dayKey = DietCalc.dayKey(now - day), logged = false),
+        )
+        assertEquals(setOf(DietCalc.dayKey(now)), DietCalc.loggedDayKeys(logs))
+    }
+
+    @Test
     fun weekMonthAndYearKeysCoverTheirRanges() {
         val cal = Calendar.getInstance().apply {
             set(Calendar.YEAR, 2026)

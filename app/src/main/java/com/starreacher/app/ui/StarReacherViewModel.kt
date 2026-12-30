@@ -1479,11 +1479,13 @@ class StarReacherViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** Logs [servings] of [food] for today. */
-    fun logFood(food: Food, servings: Double) {
+    /** Logs [servings] of [food] for [dayKey] (default today). */
+    fun logFood(food: Food, servings: Double, dayKey: String = DietCalc.todayKey()) {
         viewModelScope.launch {
-            repo.saveDiaryEntry(DietCalc.scale(food, servings))
-            _message.value = "Logged"
+            val entry = DietCalc.scale(food, servings)
+                .copy(at = DietCalc.logTimestamp(dayKey))
+            repo.saveDiaryEntry(entry)
+            _message.value = if (dayKey == DietCalc.todayKey()) "Logged" else "Logged to ${DietCalc.dayLabel(dayKey)}"
             refreshWidget()
         }
     }
@@ -1540,11 +1542,11 @@ class StarReacherViewModel(app: Application) : AndroidViewModel(app) {
      * otherwise OpenFoodFacts is asked and a hit is saved to the library and logged. A miss leaves
      * the code in [scanPrefill] so the add-food dialog can open filled in.
      */
-    fun scanBarcode(code: String) {
+    fun scanBarcode(code: String, dayKey: String = DietCalc.todayKey()) {
         val trimmed = code.trim()
         if (trimmed.isEmpty()) return
         repo.foods.value.firstOrNull { it.barcode == trimmed }?.let {
-            logFood(it, 1.0)
+            logFood(it, 1.0, dayKey)
             return
         }
         viewModelScope.launch {
@@ -1554,7 +1556,7 @@ class StarReacherViewModel(app: Application) : AndroidViewModel(app) {
             if (found != null) {
                 val saved = found.copy(barcode = found.barcode.ifBlank { trimmed })
                 repo.saveFood(saved)
-                logFood(saved, 1.0)
+                logFood(saved, 1.0, dayKey)
                 _message.value = "Logged ${saved.name} (OpenFoodFacts)"
             } else {
                 _scanPrefill.value = trimmed
@@ -1597,7 +1599,7 @@ class StarReacherViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** Saves an OpenFoodFacts hit to the library (unless it is already there) and logs one serving. */
-    fun acceptRemoteFood(food: Food) {
+    fun acceptRemoteFood(food: Food, dayKey: String = DietCalc.todayKey()) {
         viewModelScope.launch {
             val existing = repo.foods.value.firstOrNull {
                 (food.barcode.isNotBlank() && it.barcode == food.barcode) ||
@@ -1605,7 +1607,9 @@ class StarReacherViewModel(app: Application) : AndroidViewModel(app) {
             }
             val target = existing ?: food
             if (existing == null) repo.saveFood(food)
-            repo.saveDiaryEntry(DietCalc.scale(target, 1.0))
+            repo.saveDiaryEntry(
+                DietCalc.scale(target, 1.0).copy(at = DietCalc.logTimestamp(dayKey)),
+            )
             _remoteFoods.value = null
             _message.value = if (existing != null) {
                 "Logged ${target.name}"
