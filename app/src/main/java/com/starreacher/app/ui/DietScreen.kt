@@ -29,7 +29,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.filled.KeyboardArrowRight
 import androidx.compose.material3.AlertDialog
@@ -300,7 +299,10 @@ fun DietScreen(vm: StarReacherViewModel, snackbar: SnackbarHostState) {
                 }
                 itemsIndexed(today, key = { _, entry -> entry.id }) { index, entry ->
                     val accent = entryAccents[index % entryAccents.size]
-                    StarCard(Modifier.fillMaxWidth(), accent = accent) {
+                    StarCard(
+                        Modifier.fillMaxWidth().clickable { editFor = entry },
+                        accent = accent,
+                    ) {
                         Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
                             Box(
                                 Modifier
@@ -332,9 +334,6 @@ fun DietScreen(vm: StarReacherViewModel, snackbar: SnackbarHostState) {
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
-                            }
-                            IconButton(onClick = { editFor = entry }) {
-                                Icon(Icons.Default.Edit, contentDescription = "Edit amount")
                             }
                             IconButton(onClick = { vm.deleteDiaryEntry(entry.id) }) {
                                 Icon(Icons.Default.Delete, contentDescription = "Remove")
