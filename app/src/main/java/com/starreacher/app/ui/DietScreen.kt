@@ -29,6 +29,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.filled.KeyboardArrowRight
 import androidx.compose.material3.AlertDialog
@@ -95,6 +96,7 @@ fun DietScreen(vm: StarReacherViewModel, snackbar: SnackbarHostState) {
     var query by remember { mutableStateOf("") }
     var addOpen by remember { mutableStateOf(false) }
     var logFor by remember { mutableStateOf<Food?>(null) }
+    var editFor by remember { mutableStateOf<DiaryEntry?>(null) }
     var targetsOpen by remember { mutableStateOf(false) }
     var heatZoom by remember { mutableStateOf(HeatZoom.WEEK) }
     var heatDay by remember { mutableStateOf<String?>(null) }
@@ -331,6 +333,9 @@ fun DietScreen(vm: StarReacherViewModel, snackbar: SnackbarHostState) {
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
+                            IconButton(onClick = { editFor = entry }) {
+                                Icon(Icons.Default.Edit, contentDescription = "Edit amount")
+                            }
                             IconButton(onClick = { vm.deleteDiaryEntry(entry.id) }) {
                                 Icon(Icons.Default.Delete, contentDescription = "Remove")
                             }
@@ -565,6 +570,20 @@ fun DietScreen(vm: StarReacherViewModel, snackbar: SnackbarHostState) {
                 ) { Text("Log") }
             },
             dismissButton = { TextButton(onClick = { logFor = null }) { Text("Cancel") } },
+        )
+    }
+
+    val editing = editFor
+    if (editing != null) {
+        EditEntryDialog(
+            entry = editing,
+            dayTotalKcal = totals.kcal,
+            target = settings.calorieTarget,
+            onDismiss = { editFor = null },
+            onSave = { servings ->
+                vm.updateDiaryEntry(editing, servings)
+                editFor = null
+            },
         )
     }
 
@@ -946,6 +965,148 @@ private fun FoodRow(
             }
         }
     }
+}
+
+/**
+ * Edit the amount of an already-logged entry. Values are re-scaled from the entry's own snapshot
+ * (servings, label, serving weight), so it still works after the library food was edited or
+ * deleted. Servings and grams stay in sync exactly as they do when logging a new food.
+ */
+@Composable
+private fun EditEntryDialog(
+    entry: DiaryEntry,
+    dayTotalKcal: Double,
+    target: Int,
+    onDismiss: () -> Unit,
+    onSave: (Double) -> Unit,
+) {
+    fun fmt(v: Double): String =
+        if (v == v.toLong().toDouble()) v.toLong().toString()
+        else String.format(Locale.US, "%.2f", v).trimEnd('0').trimEnd('.')
+
+    val hasGrams = entry.servingGrams > 0.0
+    val base = entry.servings.takeIf { it > 0.0 } ?: 1.0
+    val kcalPerServing = entry.kcal / base
+    var servings by remember(entry.id) { mutableStateOf(fmt(entry.servings)) }
+    var grams by remember(entry.id) {
+        mutableStateOf(if (hasGrams) fmt(DietCalc.entryGrams(entry, entry.servings)) else "")
+    }
+    val servingsValue = DietCalc.parseNumber(servings)
+    val gramsValue = DietCalc.parseNumber(grams)
+    val effectiveServings = when {
+        hasGrams && gramsValue != null && gramsValue > 0.0 ->
+            DietCalc.entryServingsForGrams(entry, gramsValue)
+        servingsValue != null && servingsValue > 0.0 -> servingsValue
+        else -> 0.0
+    }
+    val updated = if (effectiveServings > 0.0) DietCalc.rescale(entry, effectiveServings) else null
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(entry.name.ifBlank { "Food" }) },
+        text = {
+            Column {
+                Text(
+                    String.format(
+                        Locale.US,
+                        "%s · %.0f kcal per serving",
+                        entry.servingLabel.ifBlank { "1 serving" },
+                        kcalPerServing,
+                    ),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = servings,
+                    onValueChange = {
+                        servings = it
+                        val s = DietCalc.parseNumber(it) ?: 0.0
+                        grams = if (hasGrams && s > 0.0)
+                            String.format(Locale.US, "%.0f", DietCalc.entryGrams(entry, s))
+                        else ""
+                    },
+                    label = { Text("Servings") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                if (hasGrams) {
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = grams,
+                        onValueChange = {
+                            grams = it
+                            val g = DietCalc.parseNumber(it) ?: 0.0
+                            servings = if (g > 0.0)
+                                String.format(Locale.US, "%.2f", DietCalc.entryServingsForGrams(entry, g))
+                            else ""
+                        },
+                        label = { Text("Grams") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                Spacer(Modifier.height(12.dp))
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f))
+                        .padding(10.dp),
+                ) {
+                    Column {
+                        if (updated != null) {
+                            Text(
+                                String.format(
+                                    Locale.US,
+                                    "%.0f kcal -> %.0f kcal",
+                                    entry.kcal,
+                                    updated.kcal,
+                                ),
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                            Text(
+                                String.format(
+                                    Locale.US,
+                                    "P %.0f C %.0f F %.0f g",
+                                    updated.proteinG,
+                                    updated.carbsG,
+                                    updated.fatG,
+                                ),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            val newDayTotal = dayTotalKcal - entry.kcal + updated.kcal
+                            Text(
+                                if (target > 0) String.format(Locale.US, "Day total %.0f / %d kcal", newDayTotal, target)
+                                else String.format(Locale.US, "Day total %.0f kcal", newDayTotal),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        } else {
+                            Text(
+                                "Enter an amount",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = effectiveServings > 0.0,
+                onClick = { onSave(effectiveServings) },
+            ) { Text("Save") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
 }
 
 // Accent colours cycled across the logged-food cards so neighbouring entries read as separate

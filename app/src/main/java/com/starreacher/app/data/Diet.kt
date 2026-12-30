@@ -208,6 +208,36 @@ object DietCalc {
         return scale(food, s)
     }
 
+    /** Grams for [servings] of a logged entry; 0 when the entry has no serving weight. */
+    fun entryGrams(entry: DiaryEntry, servings: Double): Double {
+        if (entry.servingGrams <= 0.0) return 0.0
+        return servings.coerceAtLeast(0.0) * entry.servingGrams
+    }
+
+    /** Servings for a [grams] weight of a logged entry; 0 when it has no serving weight. */
+    fun entryServingsForGrams(entry: DiaryEntry, grams: Double): Double {
+        if (entry.servingGrams <= 0.0) return 0.0
+        return grams.coerceAtLeast(0.0) / entry.servingGrams
+    }
+
+    /**
+     * Re-scales an already-logged entry to [servings], keeping its id and timestamp so the file is
+     * rewritten in place instead of logging a second copy. Values scale by the ratio to the entry's
+     * current servings, so it still works after the library food was edited or deleted.
+     */
+    fun rescale(entry: DiaryEntry, servings: Double): DiaryEntry {
+        val s = servings.coerceAtLeast(0.0)
+        val base = entry.servings.takeIf { it > 0.0 } ?: 1.0
+        val factor = s / base
+        return entry.copy(
+            servings = s,
+            kcal = entry.kcal * factor,
+            proteinG = entry.proteinG * factor,
+            carbsG = entry.carbsG * factor,
+            fatG = entry.fatG * factor,
+        )
+    }
+
     /** Today's key in the device's default time zone. */
     fun todayKey(): String = dayKey(System.currentTimeMillis())
 

@@ -1490,6 +1490,15 @@ class StarReacherViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** Re-scales an already-logged entry (e.g. 1 serving -> 1.5) without deleting and re-adding. */
+    fun updateDiaryEntry(entry: DiaryEntry, servings: Double) {
+        viewModelScope.launch {
+            repo.saveDiaryEntry(DietCalc.rescale(entry, servings))
+            _message.value = "Updated"
+            refreshWidget()
+        }
+    }
+
     fun deleteDiaryEntry(id: String) {
         viewModelScope.launch {
             repo.deleteDiaryEntry(id)

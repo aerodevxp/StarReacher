@@ -214,6 +214,36 @@ class DietCalcTest {
     }
 
     @Test
+    fun rescaleKeepsTheEntryAndScalesFromItsOwnSnapshot() {
+        val entry = DietCalc.scale(
+            Food(name = "Oats", kcal = 150.0, proteinG = 6.0, servingGrams = 40.0),
+            1.0,
+        )
+        val doubled = DietCalc.rescale(entry, 2.0)
+        assertEquals(entry.id, doubled.id)
+        assertEquals(entry.at, doubled.at)
+        assertEquals(2.0, doubled.servings, 0.001)
+        assertEquals(300.0, doubled.kcal, 0.01)
+        assertEquals(12.0, doubled.proteinG, 0.01)
+        // Shrinking back works from the current value, not a cumulative mistake.
+        val halved = DietCalc.rescale(doubled, 1.0)
+        assertEquals(150.0, halved.kcal, 0.01)
+        // A zero-servings entry still resolves a sensible base instead of dividing by zero.
+        val weird = DietCalc.rescale(entry.copy(servings = 0.0), 2.0)
+        assertEquals(300.0, weird.kcal, 0.01)
+    }
+
+    @Test
+    fun entryGramsHelpersBridgeServingsAndWeight() {
+        val entry = DiaryEntry(servings = 2.0, servingGrams = 40.0)
+        assertEquals(80.0, DietCalc.entryGrams(entry, 2.0), 0.001)
+        assertEquals(2.0, DietCalc.entryServingsForGrams(entry, 80.0), 0.001)
+        val bare = DiaryEntry(servings = 2.0, servingGrams = 0.0)
+        assertEquals(0.0, DietCalc.entryGrams(bare, 2.0), 0.001)
+        assertEquals(0.0, DietCalc.entryServingsForGrams(bare, 80.0), 0.001)
+    }
+
+    @Test
     fun scaleSnapshotsTheServingMeasure() {
         val food = Food(
             name = "Cola",
