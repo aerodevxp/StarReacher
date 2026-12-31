@@ -59,6 +59,22 @@ class AppSettingsCompatTest {
     }
 
     @Test
+    fun oldSettingsWithTheRemovedDeletionKeyStillDecode() {
+        val old = """{"protocol":"FTP","host":"nas.local","confirmRemoteDeletions":true}"""
+        val s = AppJson.decodeFromString<AppSettings>(old)
+        assertEquals("nas.local", s.host)
+        // New field defaults to 80% and survives a round trip.
+        assertEquals(80, s.sfxVolume)
+    }
+
+    @Test
+    fun currentSettingsRoundTripKeepsTheSfxVolume() {
+        val s = AppSettings(sfxVolume = 35)
+        val back = AppJson.decodeFromString<AppSettings>(AppJson.encodeToString(s))
+        assertEquals(35, back.sfxVolume)
+    }
+
+    @Test
     fun currentSettingsRoundTripKeepsTheDietFields() {
         val s = AppSettings(
             carbsTargetGrams = 250,

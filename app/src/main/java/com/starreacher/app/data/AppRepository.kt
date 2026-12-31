@@ -9,6 +9,7 @@ import com.starreacher.app.ai.WorkoutAgent
 import com.starreacher.app.importer.MarkdownImporter
 import com.starreacher.app.sync.SyncEngine
 import com.starreacher.app.sync.SyncResult
+import com.starreacher.app.sync.TrashBatch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -390,6 +391,24 @@ class AppRepository(val store: WorkoutStore) : AgentHost {
     /** Files deleted on this device that are still sitting on the backup server. */
     suspend fun pendingRemoteDeletions(): List<String> = syncMutex.withLock {
         SyncEngine(store).pendingDeletions(_settings.value)
+    }
+
+    /** Deletion batches stashed locally by sync, newest first, for Settings rollback. */
+    suspend fun trashBatches(): List<TrashBatch> = SyncEngine(store).trashBatches()
+
+    /** Restores the newest stashed deletion batch and refreshes every list it touched. */
+    suspend fun restoreLatestDeletion(): List<String> = syncMutex.withLock {
+        val restored = SyncEngine(store).restoreLatestDeletion()
+        refreshPrograms()
+        refreshHistory()
+        refreshPhotos()
+        refreshCardio()
+        refreshCheckups()
+        refreshWeighIns()
+        refreshFoods()
+        refreshDiary()
+        refreshDayLogs()
+        restored
     }
 
     // ---- agent -------------------------------------------------------------------------

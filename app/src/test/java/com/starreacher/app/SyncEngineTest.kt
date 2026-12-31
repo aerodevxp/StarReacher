@@ -286,6 +286,50 @@ class SyncEngineTest {
     }
 
     @Test
+    fun localDeletionIsStashedSoItCanBeRolledBack() = runTest {
+        val store = tempStore()
+        store.saveSettings(settings())
+        val saved = store.saveProgram(program("Push Day"))
+        val remote = FakeRemote()
+        val engine = SyncEngine(store) { remote }
+        engine.sync(settings())
+
+        val name = "workouts/${saved.id}.json"
+        store.deleteProgram(saved.id)
+        val result = engine.sync(settings())
+        assertEquals(listOf(name), result.deleted)
+        assertFalse(remote.files.containsKey(name))
+
+        // The removed file is stashed locally and offered as a rollback batch.
+        val batches = engine.trashBatches()
+        assertEquals(1, batches.size)
+        assertEquals(listOf(name), batches[0].files)
+
+        // Rolling back puts the file back on the device and forgets the tombstone.
+        val restored = engine.restoreLatestDeletion()
+        assertEquals(listOf(name), restored)
+        assertEquals("Push Day", store.program(saved.id)?.name)
+        assertTrue(engine.trashBatches().isEmpty())
+        assertTrue(store.syncState().pendingDeletes.isEmpty())
+
+        // And the next sync uploads it to the server again.
+        val after = engine.sync(settings())
+        assertTrue(after.uploaded.contains(name))
+        assertTrue(remote.files.containsKey(name))
+    }
+
+    @Test
+    fun rollbackWithNothingStashedReturnsEmpty() = runTest {
+        val store = tempStore()
+        store.saveSettings(settings())
+        val remote = FakeRemote()
+        val engine = SyncEngine(store) { remote }
+        engine.sync(settings())
+        assertTrue(engine.trashBatches().isEmpty())
+        assertTrue(engine.restoreLatestDeletion().isEmpty())
+    }
+
+    @Test
     fun weeklyBackupsKeepOnlyTheNewestThree() = runTest {
         val store = tempStore()
         store.saveSettings(settings())

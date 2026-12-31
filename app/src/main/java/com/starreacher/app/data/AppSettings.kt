@@ -27,7 +27,8 @@ data class AppSettings(
     val restSoundEnabled: Boolean = true,
     val setSoundEnabled: Boolean = true,
     val finishSoundEnabled: Boolean = true,
-    val confirmRemoteDeletions: Boolean = true,
+    /** Sound-effect volume, 0-100. Applied on top of the normalised clip loudness. */
+    val sfxVolume: Int = 80,
     val autoCheckUpdates: Boolean = true,
     val checkupReminderEnabled: Boolean = true,
     val checkupReminderEveryDays: Int = 30,

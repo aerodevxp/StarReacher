@@ -63,6 +63,7 @@ import com.starreacher.app.notify.RestNotifier
 import com.starreacher.app.notify.Sfx
 import com.starreacher.app.nutrition.OpenFoodFacts
 import com.starreacher.app.sync.SyncResult
+import com.starreacher.app.sync.TrashBatch
 import com.starreacher.app.widget.StarWidgetProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -88,6 +89,10 @@ sealed interface Screen {
     data object Settings : Screen
     data object Chat : Screen
 }
+
+/** A scanned food waiting for the quantity dialog; [saveToLibrary] is true for OpenFoodFacts
+ *  hits so the library copy is only written when the user confirms the log. */
+data class PendingLog(val food: Food, val saveToLibrary: Boolean)
 
 data class ChatItem(val role: String, val text: String)
 
@@ -149,6 +154,10 @@ class StarReacherViewModel(app: Application) : AndroidViewModel(app) {
     private val _scanPrefill = MutableStateFlow<String?>(null)
     val scanPrefill: StateFlow<String?> = _scanPrefill.asStateFlow()
 
+    /** Scanned food waiting for the quantity dialog; null when idle. */
+    private val _pendingLog = MutableStateFlow<PendingLog?>(null)
+    val pendingLog: StateFlow<PendingLog?> = _pendingLog.asStateFlow()
+
     /** OpenFoodFacts name-search hits; null until a search has run. */
     private val _remoteFoods = MutableStateFlow<List<Food>?>(null)
     val remoteFoods: StateFlow<List<Food>?> = _remoteFoods.asStateFlow()
@@ -193,9 +202,9 @@ class StarReacherViewModel(app: Application) : AndroidViewModel(app) {
     private val _modelsStatus = MutableStateFlow("")
     val modelsStatus: StateFlow<String> = _modelsStatus.asStateFlow()
 
-    /** Files removed on this device that are still on the backup server, awaiting confirmation. */
-    private val _pendingDeletions = MutableStateFlow<List<String>>(emptyList())
-    val pendingDeletions: StateFlow<List<String>> = _pendingDeletions.asStateFlow()
+    /** Deletion batches stashed during sync so Settings can roll them back. */
+    private val _trashBatches = MutableStateFlow<List<TrashBatch>>(emptyList())
+    val trashBatches: StateFlow<List<TrashBatch>> = _trashBatches.asStateFlow()
 
     private var seededSetId: String? = null
     private var chatHistory: List<AiMessage> = emptyList()
@@ -207,6 +216,7 @@ class StarReacherViewModel(app: Application) : AndroidViewModel(app) {
     init {
         viewModelScope.launch {
             repo.bootstrap()
+            _trashBatches.value = repo.trashBatches()
             val s = repo.store.settings()
             if (s.autoSync && s.isRemoteConfigured()) {
                 runCatching { runSync() }
@@ -543,15 +553,13 @@ class StarReacherViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /**
-     * Syncs; when "ask before deleting from the server" is on, remote removals are deferred and
-     * surfaced through [pendingDeletions] so the user can approve them.
+     * Syncs, pushing deletions made on this device to the server without asking. Anything removed
+     * this way is stashed in the local trash by [SyncEngine], so it can be rolled back from
+     * Settings if the deletion was a mistake.
      */
     private suspend fun runSync(): SyncResult {
-        val ask = repo.settings.value.confirmRemoteDeletions
-        val result = repo.sync(propagateDeletions = !ask)
-        if (ask && result.skippedDeletions.isNotEmpty()) {
-            _pendingDeletions.value = result.skippedDeletions
-        }
+        val result = repo.sync()
+        _trashBatches.value = repo.trashBatches()
         return result
     }
 
@@ -560,27 +568,22 @@ class StarReacherViewModel(app: Application) : AndroidViewModel(app) {
         _openProgram.value = repo.store.program(open.id)
     }
 
-    /** User approved removing the deleted-on-device files from the backup server. */
-    fun confirmPendingDeletions() {
-        val names = _pendingDeletions.value
-        if (names.isEmpty()) return
-        _pendingDeletions.value = emptyList()
+    /** Restores the newest batch of files a sync removed; the next sync uploads them again. */
+    fun rollbackLastDeletion() {
         viewModelScope.launch {
-            _busy.value = "Removing from server…"
+            _busy.value = "Restoring deleted files…"
             try {
-                val result = repo.sync(propagateDeletions = true)
-                _message.value = if (result.ok) result.summary() else result.errors.first()
+                val restored = repo.restoreLatestDeletion()
+                _trashBatches.value = repo.trashBatches()
                 refreshOpenProgram()
+                _message.value = if (restored.isEmpty()) "Nothing to restore" else
+                    "Restored ${restored.size} file${if (restored.size == 1) "" else "s"}"
             } catch (e: Exception) {
-                _message.value = "Sync failed: ${e.message ?: e.javaClass.simpleName}"
+                _message.value = "Rollback failed: ${e.message ?: e.javaClass.simpleName}"
             } finally {
                 _busy.value = null
             }
         }
-    }
-
-    fun dismissPendingDeletions() {
-        _pendingDeletions.value = emptyList()
     }
 
     /** Loads the text models the endpoint offers so the user can pick one instead of typing it. */
@@ -709,6 +712,8 @@ class StarReacherViewModel(app: Application) : AndroidViewModel(app) {
                     java.util.zip.ZipOutputStream(out.outputStream().buffered()).use { zip ->
                         root.walkTopDown()
                             .filter { it.isFile && !it.name.endsWith(".tmp") }
+                            // Deletion trash is a rollback stash, not part of the export.
+                            .filterNot { it.relativeTo(root).path.startsWith("trash") }
                             .forEach { f ->
                                 val rel = f.relativeTo(root).path.replace('\\', '/')
                                 zip.putNextEntry(java.util.zip.ZipEntry(rel))
@@ -861,7 +866,7 @@ class StarReacherViewModel(app: Application) : AndroidViewModel(app) {
         runCatching { RestNotifier.clear(app) }
         lastRestPostAt = 0L
         lastRestContentKey = ""
-        if (s.restSoundEnabled) Sfx.playRestDone(app)
+        if (s.restSoundEnabled) Sfx.playRestDone(app, s.sfxVolume)
         if (s.restNotificationEnabled && NotificationManagerCompat.from(app).areNotificationsEnabled()) {
             runCatching { RestNotifier.notifyDone(app, session) }
         }
@@ -932,12 +937,14 @@ class StarReacherViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Plays the finish announcer after a short gap so it does not clash with the set-done chime. */
     private fun announceWorkoutFinished(fullyCompleted: Boolean) {
-        if (!repo.settings.value.finishSoundEnabled) return
+        val s = repo.settings.value
+        if (!s.finishSoundEnabled) return
         val app = getApplication<Application>()
         viewModelScope.launch {
             delay(450)
             runCatching {
-                if (fullyCompleted) Sfx.playFinishFull(app) else Sfx.playFinishPartial(app)
+                if (fullyCompleted) Sfx.playFinishFull(app, s.sfxVolume)
+                else Sfx.playFinishPartial(app, s.sfxVolume)
             }
         }
     }
@@ -992,11 +999,15 @@ class StarReacherViewModel(app: Application) : AndroidViewModel(app) {
         val reps = _repsInput.value.trim().ifBlank { set?.targetReps.orEmpty() }
         val rpe = _rpeInput.value.trim()
         val extra = repo.settings.value.transitionExtraSeconds.coerceIn(0, 600) * 1000L
-        if (repo.settings.value.setSoundEnabled) {
-            runCatching { Sfx.playCheckpoint(getApplication<Application>()) }
+        val settings = repo.settings.value
+        val next = current.completeCurrentSet(now, weight, reps, extra, rpe)
+        // The last set that ends the workout gets only the finish announcer (rung by
+        // commitSession); the plain set-done chime would layer on top and read as a second cue.
+        if (!next.isFinished && settings.setSoundEnabled) {
+            runCatching { Sfx.playCheckpoint(getApplication<Application>(), settings.sfxVolume) }
         }
         viewModelScope.launch {
-            commitSession(current.completeCurrentSet(now, weight, reps, extra, rpe))
+            commitSession(next)
         }
     }
 
@@ -1547,15 +1558,16 @@ class StarReacherViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /**
-     * Handles a scanned barcode. A code already in the library logs one serving straight away;
-     * otherwise OpenFoodFacts is asked and a hit is saved to the library and logged. A miss leaves
-     * the code in [scanPrefill] so the add-food dialog can open filled in.
+     * Handles a scanned barcode. A code already in the library, or an OpenFoodFacts hit, is handed
+     * to the quantity dialog through [pendingLog] instead of being logged at one serving; an
+     * OpenFoodFacts hit is saved to the library when that log is confirmed. A miss leaves the code
+     * in [scanPrefill] so the add-food dialog can open filled in.
      */
-    fun scanBarcode(code: String, dayKey: String = DietCalc.todayKey()) {
+    fun scanBarcode(code: String) {
         val trimmed = code.trim()
         if (trimmed.isEmpty()) return
         repo.foods.value.firstOrNull { it.barcode == trimmed }?.let {
-            logFood(it, 1.0, dayKey)
+            _pendingLog.value = PendingLog(food = it, saveToLibrary = false)
             return
         }
         viewModelScope.launch {
@@ -1564,13 +1576,16 @@ class StarReacherViewModel(app: Application) : AndroidViewModel(app) {
             _foodBusy.value = false
             if (found != null) {
                 val saved = found.copy(barcode = found.barcode.ifBlank { trimmed })
-                repo.saveFood(saved)
-                logFood(saved, 1.0, dayKey)
-                _message.value = "Logged ${saved.name} (OpenFoodFacts)"
+                _pendingLog.value = PendingLog(food = saved, saveToLibrary = true)
             } else {
                 _scanPrefill.value = trimmed
             }
         }
+    }
+
+    /** Clears the scanned food once the quantity dialog has taken it. */
+    fun clearPendingLog() {
+        _pendingLog.value = null
     }
 
     fun clearScanPrefill() {
@@ -1607,8 +1622,12 @@ class StarReacherViewModel(app: Application) : AndroidViewModel(app) {
         _remoteFoods.value = null
     }
 
-    /** Saves an OpenFoodFacts hit to the library (unless it is already there) and logs one serving. */
-    fun acceptRemoteFood(food: Food, dayKey: String = DietCalc.todayKey()) {
+    /** Saves an OpenFoodFacts hit to the library (unless it is already there) and logs [servings]. */
+    fun acceptRemoteFood(
+        food: Food,
+        servings: Double = 1.0,
+        dayKey: String = DietCalc.todayKey(),
+    ) {
         viewModelScope.launch {
             val existing = repo.foods.value.firstOrNull {
                 (food.barcode.isNotBlank() && it.barcode == food.barcode) ||
@@ -1617,7 +1636,7 @@ class StarReacherViewModel(app: Application) : AndroidViewModel(app) {
             val target = existing ?: food
             if (existing == null) repo.saveFood(food)
             repo.saveDiaryEntry(
-                DietCalc.scale(target, 1.0).copy(at = DietCalc.logTimestamp(dayKey)),
+                DietCalc.scale(target, servings).copy(at = DietCalc.logTimestamp(dayKey)),
             )
             _remoteFoods.value = null
             _message.value = if (existing != null) {

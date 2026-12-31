@@ -91,10 +91,13 @@ fun DietScreen(vm: StarReacherViewModel, snackbar: SnackbarHostState) {
     val scanPrefill by vm.scanPrefill.collectAsState()
     val remoteFoods by vm.remoteFoods.collectAsState()
     val foodBusy by vm.foodBusy.collectAsState()
+    val pendingLog by vm.pendingLog.collectAsState()
 
     var query by remember { mutableStateOf("") }
     var addOpen by remember { mutableStateOf(false) }
     var logFor by remember { mutableStateOf<Food?>(null) }
+    // True when the pending food came from OpenFoodFacts and must be saved to the library on log.
+    var saveOnLog by remember { mutableStateOf(false) }
     var editFor by remember { mutableStateOf<DiaryEntry?>(null) }
     var targetsOpen by remember { mutableStateOf(false) }
     var heatZoom by remember { mutableStateOf(HeatZoom.WEEK) }
@@ -106,6 +109,14 @@ fun DietScreen(vm: StarReacherViewModel, snackbar: SnackbarHostState) {
     LaunchedEffect(Unit) { vm.clearRemoteFoods() }
     LaunchedEffect(scanPrefill) {
         if (!scanPrefill.isNullOrBlank()) addOpen = true
+    }
+    // A scanned barcode opens the same quantity dialog as a search hit.
+    LaunchedEffect(pendingLog) {
+        pendingLog?.let { pending ->
+            saveOnLog = pending.saveToLibrary
+            logFor = pending.food
+            vm.clearPendingLog()
+        }
     }
     // OpenFoodFacts is searched as the query changes; the ViewModel debounces and cancels stale calls.
     LaunchedEffect(query) { vm.searchOpenFoodFacts(query) }
@@ -144,7 +155,7 @@ fun DietScreen(vm: StarReacherViewModel, snackbar: SnackbarHostState) {
     }
 
     val scanLauncher = rememberLauncherForActivityResult(ScanContract()) { result ->
-        result.contents?.takeIf { it.isNotBlank() }?.let { vm.scanBarcode(it, selectedDay) }
+        result.contents?.takeIf { it.isNotBlank() }?.let { vm.scanBarcode(it) }
     }
 
     Scaffold(
@@ -157,7 +168,12 @@ fun DietScreen(vm: StarReacherViewModel, snackbar: SnackbarHostState) {
                 title = { Text("Nutrition (beta)") },
                 actions = {
                     TextButton(onClick = {
-                        scanLauncher.launch(ScanOptions().setPrompt("Scan a food barcode"))
+                        scanLauncher.launch(
+                            ScanOptions()
+                                .setPrompt("Scan a food barcode")
+                                .setCaptureActivity(PortraitCaptureActivity::class.java)
+                                .setOrientationLocked(false),
+                        )
                     }) { Text("Scan") }
                     IconButton(onClick = { vm.clearScanPrefill(); addOpen = true }) {
                         Icon(Icons.Default.Add, contentDescription = "Add food")
@@ -396,7 +412,10 @@ fun DietScreen(vm: StarReacherViewModel, snackbar: SnackbarHostState) {
                     items(recents, key = { "recent-${it.id}" }) { food ->
                         FoodRow(
                             food = food,
-                            onClick = { logFor = food },
+                            onClick = {
+                                saveOnLog = false
+                                logFor = food
+                            },
                             onDelete = if (foods.any { it.id == food.id }) {
                                 { vm.deleteFood(food.id) }
                             } else {
@@ -419,7 +438,10 @@ fun DietScreen(vm: StarReacherViewModel, snackbar: SnackbarHostState) {
                     items(filtered, key = { it.id }) { food ->
                         FoodRow(
                             food = food,
-                            onClick = { logFor = food },
+                            onClick = {
+                                saveOnLog = false
+                                logFor = food
+                            },
                             onDelete = { vm.deleteFood(food.id) },
                         )
                     }
@@ -438,7 +460,10 @@ fun DietScreen(vm: StarReacherViewModel, snackbar: SnackbarHostState) {
                         val food = hits[index]
                         FoodRow(
                             food = food,
-                            onClick = { vm.acceptRemoteFood(food, selectedDay) },
+                            onClick = {
+                                saveOnLog = true
+                                logFor = food
+                            },
                             onDelete = null,
                             actionLabel = "Log",
                         )
@@ -470,7 +495,10 @@ fun DietScreen(vm: StarReacherViewModel, snackbar: SnackbarHostState) {
             else -> 0.0
         }
         AlertDialog(
-            onDismissRequest = { logFor = null },
+            onDismissRequest = {
+                saveOnLog = false
+                logFor = null
+            },
             title = { Text(logging.name.ifBlank { "Food" }) },
             text = {
                 Column {
@@ -563,12 +591,22 @@ fun DietScreen(vm: StarReacherViewModel, snackbar: SnackbarHostState) {
                 TextButton(
                     enabled = effectiveServings > 0.0,
                     onClick = {
-                        vm.logFood(logging, effectiveServings, selectedDay)
+                        if (saveOnLog) {
+                            vm.acceptRemoteFood(logging, effectiveServings, selectedDay)
+                        } else {
+                            vm.logFood(logging, effectiveServings, selectedDay)
+                        }
+                        saveOnLog = false
                         logFor = null
                     },
                 ) { Text("Log") }
             },
-            dismissButton = { TextButton(onClick = { logFor = null }) { Text("Cancel") } },
+            dismissButton = {
+                TextButton(onClick = {
+                    saveOnLog = false
+                    logFor = null
+                }) { Text("Cancel") }
+            },
         )
     }
 

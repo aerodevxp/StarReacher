@@ -3,6 +3,7 @@ package com.starreacher.app.sync
 import com.starreacher.app.data.AppJson
 import com.starreacher.app.data.AppSettings
 import com.starreacher.app.data.WorkoutStore
+import kotlinx.serialization.Serializable
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
@@ -39,6 +40,14 @@ data class SyncResult(
     }
 }
 
+/** One batch of files a sync removed from the server, stashed locally so it can be rolled back. */
+@Serializable
+data class TrashBatch(
+    val id: String = "",
+    val at: Long = 0L,
+    val files: List<String> = emptyList(),
+)
+
 /**
  * Two-way backup sync with the device as the primary store.
  *
@@ -69,6 +78,9 @@ class SyncEngine(
         const val ACTIVE_SESSION_FILE = "active_session.json"
         const val ACTIVE_CARDIO_FILE = "active_cardio.json"
         const val BACKUPS_DIR = "backups/"
+        const val TRASH_DIR = "trash/"
+        private const val BATCH_META = "_batch.json"
+        private const val MAX_TRASH_BATCHES = 5
         private const val SETTINGS_REMOTE_NAME = "settings.json"
         private const val BACKUP_PREFIX = "starreacher-"
         private const val MAX_BACKUPS = 3
@@ -80,6 +92,86 @@ class SyncEngine(
             val week = date.get(WeekFields.ISO.weekOfWeekBasedYear())
             return String.format(Locale.US, "%d-W%02d", year, week)
         }
+    }
+
+    // ---- deletion trash -----------------------------------------------------------
+
+    private fun trashRoot(): File = File(store.rootDir, TRASH_DIR)
+
+    private fun trashDir(batchId: String): File = File(trashRoot(), batchId)
+
+    private fun stashDeleted(batchId: String, name: String, bytes: ByteArray) {
+        val target = File(trashDir(batchId), name)
+        runCatching {
+            target.parentFile?.mkdirs()
+            target.writeBytes(bytes)
+        }
+    }
+
+    private fun writeBatch(batch: TrashBatch) {
+        runCatching {
+            val dir = trashDir(batch.id)
+            dir.mkdirs()
+            File(dir, BATCH_META).writeText(AppJson.encodeToString(TrashBatch.serializer(), batch))
+        }
+    }
+
+    private fun pruneTrash() {
+        val dirs = trashRoot().listFiles { f -> f.isDirectory } ?: return
+        val sorted = dirs.sortedByDescending { d ->
+            runCatching {
+                val meta = File(d, BATCH_META)
+                if (meta.isFile) AppJson.decodeFromString(TrashBatch.serializer(), meta.readText()).at else 0L
+            }.getOrDefault(0L)
+        }
+        sorted.drop(MAX_TRASH_BATCHES).forEach { runCatching { it.deleteRecursively() } }
+    }
+
+    /** Deletion batches stashed locally, newest first, so Settings can offer a rollback. */
+    suspend fun trashBatches(): List<TrashBatch> = withContext(Dispatchers.IO) {
+        val dir = trashRoot()
+        if (!dir.isDirectory) return@withContext emptyList()
+        (dir.listFiles { f -> f.isDirectory } ?: emptyArray())
+            .mapNotNull { d ->
+                val meta = File(d, BATCH_META)
+                if (!meta.isFile) return@mapNotNull null
+                runCatching { AppJson.decodeFromString(TrashBatch.serializer(), meta.readText()) }.getOrNull()
+            }
+            .sortedByDescending { it.at }
+    }
+
+    /**
+     * Restores the newest stashed deletion batch onto this device and clears its sync tombstones so
+     * the next sync uploads the files again.
+     */
+    suspend fun restoreLatestDeletion(): List<String> = withContext(Dispatchers.IO) {
+        val batch = trashBatches().firstOrNull() ?: return@withContext emptyList()
+        val dir = trashDir(batch.id)
+        val restored = mutableListOf<String>()
+        for (name in batch.files) {
+            val f = File(dir, name)
+            val bytes = runCatching { f.readBytes() }.getOrNull() ?: continue
+            writeLocal(name, bytes)
+            restored += name
+        }
+        val state = store.syncState()
+        val hashes = state.fileHashes.toMutableMap()
+        val pending = state.pendingDeletes.toMutableMap()
+        val pendingAt = state.pendingDeleteAt.toMutableMap()
+        for (name in batch.files) {
+            hashes.remove(name)
+            pending.remove(name)
+            pendingAt.remove(name)
+        }
+        store.saveSyncState(
+            state.copy(
+                fileHashes = hashes,
+                pendingDeletes = pending,
+                pendingDeleteAt = pendingAt,
+            )
+        )
+        runCatching { dir.deleteRecursively() }
+        restored
     }
 
     /**
@@ -97,6 +189,7 @@ class SyncEngine(
         val uploads = mutableListOf<String>()
         val downloads = mutableListOf<String>()
         val deletions = mutableListOf<String>()
+        val deletedBytes = mutableListOf<Pair<String, ByteArray>>()
         val skippedDeletions = mutableListOf<String>()
         val unchanged = mutableListOf<String>()
         val errors = mutableListOf<String>()
@@ -197,6 +290,7 @@ class SyncEngine(
                                         newHashes[name] = remoteHash
                                     } else if (remote.delete(name)) {
                                         deletions += name
+                                        deletedBytes += name to remoteBytes
                                         newHashes.remove(name)
                                         pendingDeletes.remove(name)
                                     } else {
@@ -264,6 +358,14 @@ class SyncEngine(
                     errors += "$name: ${e.message ?: e.javaClass.simpleName}"
                 }
             }
+        }
+
+        if (deletedBytes.isNotEmpty()) {
+            val now = clock()
+            val batchId = "del-$now"
+            deletedBytes.forEach { (name, bytes) -> stashDeleted(batchId, name, bytes) }
+            writeBatch(TrashBatch(id = batchId, at = now, files = deletedBytes.map { it.first }))
+            pruneTrash()
         }
 
         val result = SyncResult(

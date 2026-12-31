@@ -55,6 +55,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Slider
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
@@ -160,44 +161,6 @@ fun StarReacherApp(vm: StarReacherViewModel) {
             },
             dismissButton = {
                 TextButton(onClick = { vm.dismissReasonPrompt() }) { Text("Cancel") }
-            },
-        )
-    }
-
-    val pendingDeletions by vm.pendingDeletions.collectAsState()
-    if (pendingDeletions.isNotEmpty()) {
-        AlertDialog(
-            onDismissRequest = { vm.dismissPendingDeletions() },
-            title = { Text("Delete from the server?") },
-            text = {
-                Column {
-                    Text(
-                        "These were deleted on this device but are still on the backup server. " +
-                            "Remove them?",
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    pendingDeletions.take(8).forEach { name ->
-                        Text(
-                            "• $name",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    if (pendingDeletions.size > 8) {
-                        Text(
-                            "…and ${pendingDeletions.size - 8} more",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { vm.confirmPendingDeletions() }) { Text("Delete") }
-            },
-            dismissButton = {
-                TextButton(onClick = { vm.dismissPendingDeletions() }) { Text("Not now") }
             },
         )
     }
@@ -1110,6 +1073,7 @@ private fun SettingsScreen(vm: StarReacherViewModel, snackbar: SnackbarHostState
     val aiModels by vm.aiModels.collectAsState()
     val modelsBusy by vm.modelsBusy.collectAsState()
     val modelsStatus by vm.modelsStatus.collectAsState()
+    val trashBatches by vm.trashBatches.collectAsState()
 
     var draft by remember(settings) { mutableStateOf(settings) }
     var modelPickerOpen by remember { mutableStateOf(false) }
@@ -1230,9 +1194,6 @@ private fun SettingsScreen(vm: StarReacherViewModel, snackbar: SnackbarHostState
                 SwitchRow("Use TLS (FTPS)", draft.useTls) { draft = draft.copy(useTls = it) }
             }
             SwitchRow("Auto backup", draft.autoSync) { draft = draft.copy(autoSync = it) }
-            SwitchRow("Ask before deleting from the server", draft.confirmRemoteDeletions) {
-                draft = draft.copy(confirmRemoteDeletions = it)
-            }
 
             OutlinedTextField(
                 value = draft.syncIntervalMinutes.toString(),
@@ -1285,6 +1246,18 @@ private fun SettingsScreen(vm: StarReacherViewModel, snackbar: SnackbarHostState
             SwitchRow("Announcer when a workout ends", draft.finishSoundEnabled) {
                 draft = draft.copy(finishSoundEnabled = it)
             }
+            Spacer(Modifier.height(8.dp))
+            Text(
+                "SFX volume: ${draft.sfxVolume}%",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Slider(
+                value = draft.sfxVolume.toFloat(),
+                onValueChange = { draft = draft.copy(sfxVolume = it.toInt().coerceIn(0, 100)) },
+                valueRange = 0f..100f,
+                modifier = Modifier.fillMaxWidth(),
+            )
             Spacer(Modifier.height(16.dp))
 
             Text(
@@ -1322,6 +1295,25 @@ private fun SettingsScreen(vm: StarReacherViewModel, snackbar: SnackbarHostState
                 else if (syncState.lastMessage.isNotBlank()) append(" — ${syncState.lastMessage}")
             }
             Text(syncLine, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+
+            val latestDeletion = trashBatches.firstOrNull()
+            if (latestDeletion != null) {
+                Spacer(Modifier.height(8.dp))
+                val count = latestDeletion.files.size
+                Text(
+                    "Last sync removed ${count} file${if (count == 1) "" else "s"} from the server " +
+                        "(${formatTime(latestDeletion.at)}). Roll back to restore them on this device.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(6.dp))
+                OutlinedButton(
+                    onClick = { vm.rollbackLastDeletion() },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("Roll back last deletion")
+                }
+            }
 
             Spacer(Modifier.height(20.dp))
             HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.3f))
